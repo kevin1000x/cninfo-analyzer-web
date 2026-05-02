@@ -3,6 +3,11 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kevin1000x/cninfo-analyzer-web.git"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

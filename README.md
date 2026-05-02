@@ -2,6 +2,8 @@
 
 Web frontend for the [cninfo-financial-analyzer](https://github.com/kevin1000x/cninfo-financial-analyzer) Python pipeline. Lets users submit a stock-code/year batch, watch the streaming-analysis log, and download the resulting xlsx — all without touching the CLI.
 
+> **Note:** Result rows may be fewer than submitted tasks when CNINFO has no matching announcement for a stock/year/type combination, or a report fails to download or parse. This is pipeline-layer behavior, not a web-layer bug.
+
 ## Stack
 
 - **Vite 8** + React 19 + TypeScript 6
