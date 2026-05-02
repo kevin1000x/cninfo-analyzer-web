@@ -14,13 +14,18 @@ const TNI_MODES = [
   {
     value: "examples" as const,
     label: "使用 examples/financial_data.csv",
-    hint: "示例财务数据仅含 000001 / 000002 / 600000 / 600036；其它代码会跳过 TNI",
+    hint: "示例财务数据仅含 000001 / 000002 / 600000 / 600036 三年（2020-2022）；其它代码或年份会得到 NaN TNI",
   },
 ];
 
 const STOCK_CODE_RE = /^\d{6}$/;
 const CURRENT_YEAR = new Date().getFullYear();
 const MIN_YEAR = 1990;
+
+// examples/financial_data.csv ships with 2020-2022 rows for four stocks.
+// Defaulting to that range means the very first submission with TNI=on
+// produces real TNI values (≥ 2 observations enable z-score).
+const EXAMPLES_TNI_YEARS = { start: 2020, end: 2022 };
 
 interface Props {
   onSubmit(req: CreateJobRequest): Promise<void> | void;
@@ -29,8 +34,8 @@ interface Props {
 
 export function JobForm({ onSubmit, disabled }: Props) {
   const [codesText, setCodesText] = useState("600000");
-  const [yearStart, setYearStart] = useState(CURRENT_YEAR - 2);
-  const [yearEnd, setYearEnd] = useState(CURRENT_YEAR - 2);
+  const [yearStart, setYearStart] = useState(EXAMPLES_TNI_YEARS.start);
+  const [yearEnd, setYearEnd] = useState(EXAMPLES_TNI_YEARS.end);
   const [reportType, setReportType] = useState<ReportType>("annual");
   const [tniMode, setTniMode] = useState<"skip" | "examples">("examples");
   const [submitting, setSubmitting] = useState(false);

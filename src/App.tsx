@@ -15,21 +15,26 @@ interface FinalState {
 
 function App() {
   const [jobId, setJobId] = useState<string | null>(null);
-  const [bootChecked, setBootChecked] = useState(false);
+  // Lazy init: if no stored id, we're already in the "boot complete" state
+  // and the effect below has nothing to do — no synchronous setState in an
+  // effect body. The async fetch path still flips this to true via setState
+  // in an awaited callback, which is fine.
+  const [bootChecked, setBootChecked] = useState<boolean>(
+    () => !loadActiveJobId(),
+  );
   const [final, setFinal] = useState<FinalState | null>(null);
 
   // On first render, see if we left a job behind in localStorage. Verify
-  // the backend still knows about it before trying to attach the stream;
+  // the backend still knows about it before reattaching the stream;
   // if the server restarted, drop the stale id silently.
   useEffect(() => {
-    let cancelled = false;
     const stored = loadActiveJobId();
-    if (!stored) {
-      setBootChecked(true);
-      return;
-    }
-    getJob(stored)
-      .then((snap) => {
+    if (!stored) return;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const snap = await getJob(stored);
         if (cancelled) return;
         setJobId(snap.id);
         if (snap.status === "done" && snap.result_path) {
@@ -47,13 +52,13 @@ function App() {
             error: snap.error,
           });
         }
-      })
-      .catch(() => {
+      } catch {
         saveActiveJobId(null);
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setBootChecked(true);
-      });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
@@ -120,7 +125,7 @@ function App() {
 
       {jobId && (
         <div className="flex flex-col gap-4">
-          <StreamView jobId={jobId} onTerminal={handleTerminal} />
+          <StreamView key={jobId} jobId={jobId} onTerminal={handleTerminal} />
           {final?.status === "done" && (
             <ResultCard
               jobId={jobId}

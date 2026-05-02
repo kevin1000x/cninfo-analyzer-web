@@ -16,6 +16,9 @@ interface RenderEvent {
 const PHASE_RE = /PHASE\s+(\d+):\s*(.+)/;
 const SEPARATOR_RE = /^={5,}$/;
 
+// The parent renders this component with `key={jobId}`, so a job change
+// remounts and re-initializes state. That means the SSE-open effect below
+// can stay reset-free — it never has to clear out a previous job's events.
 export function StreamView({ jobId, onTerminal }: Props) {
   const [events, setEvents] = useState<RenderEvent[]>([]);
   const [status, setStatus] = useState<JobStatus>("pending");
@@ -24,11 +27,6 @@ export function StreamView({ jobId, onTerminal }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setEvents([]);
-    setStatus("pending");
-    setStreamError(null);
-    seq.current = 0;
-
     const url = streamUrl(jobId);
     const es = new EventSource(url);
 
@@ -50,7 +48,7 @@ export function StreamView({ jobId, onTerminal }: Props) {
           onTerminal("error", data);
         }
         if (data.type === "eof") es.close();
-      } catch (err) {
+      } catch {
         push({
           type: "log",
           level: "WARN",
