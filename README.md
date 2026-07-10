@@ -75,9 +75,15 @@ The active `job_id` is mirrored to `localStorage`. On page load the app calls `G
 
 If the backend has restarted (in-memory job state is lost), the stale id is silently dropped and the form is shown.
 
+## TNI financial-data choices
+
+- **自动获取 AKShare 财务数据**（默认）：后端获取年度 ROA，且在配置 Supabase 后缓存指标；浏览器不会访问 Supabase。
+- **使用 examples/financial_data.csv**：用于可复现的演示数据。
+- **不计算 TNI**：仅运行情感与可读性分析。
+
 ## What's intentionally not implemented (yet)
 
-- **Custom financial-data upload** — currently only `examples/financial_data.csv` or "skip TNI"
+- **Custom financial-data upload** — AKShare 与示例 CSV 已支持，用户上传仍需独立的格式校验与访问控制
 - **Multiple concurrent jobs** — backend is single-job by design (returns 429); UI matches
 - **Auth UI** — token lives in the Pages Function, the browser never sees it
 - **Charts** — once the xlsx workflow is solid, add an inline `tone_normalized` × year scatter

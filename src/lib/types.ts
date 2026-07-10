@@ -20,6 +20,7 @@ export interface CreateJobRequest {
   years: number[];
   report_types: string[];
   financial_data_csv?: string | null;
+  financial_data_source?: "none" | "akshare";
 }
 
 export interface CreateJobResponse {

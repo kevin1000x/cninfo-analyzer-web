@@ -1,11 +1,20 @@
 import { useMemo, useState } from "react";
 import type { CreateJobRequest } from "@/lib/types";
+import {
+  financialDataInput,
+  type FinancialDataMode,
+} from "@/lib/financialData";
 import { cn } from "@/lib/utils";
 
 const REPORT_TYPES = ["annual", "semi_annual", "quarterly"] as const;
 type ReportType = (typeof REPORT_TYPES)[number];
 
 const TNI_MODES = [
+  {
+    value: "akshare" as const,
+    label: "自动获取 AKShare 财务数据",
+    hint: "后端将获取年度 ROA 与经营现金流，并在 Supabase 可用时缓存；首次请求可能较慢",
+  },
   {
     value: "skip" as const,
     label: "不计算 TNI",
@@ -37,7 +46,7 @@ export function JobForm({ onSubmit, disabled }: Props) {
   const [yearStart, setYearStart] = useState(EXAMPLES_TNI_YEARS.start);
   const [yearEnd, setYearEnd] = useState(EXAMPLES_TNI_YEARS.end);
   const [reportType, setReportType] = useState<ReportType>("annual");
-  const [tniMode, setTniMode] = useState<"skip" | "examples">("examples");
+  const [tniMode, setTniMode] = useState<FinancialDataMode>("akshare");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,8 +91,7 @@ export function JobForm({ onSubmit, disabled }: Props) {
       company_codes: codes.valid,
       years,
       report_types: [reportType],
-      financial_data_csv:
-        tniMode === "examples" ? "examples/financial_data.csv" : null,
+      ...financialDataInput(tniMode),
     };
 
     setSubmitting(true);
