@@ -14,6 +14,8 @@ Web frontend for the [cninfo-financial-analyzer](https://github.com/kevin1000x/c
 
 There is intentionally no state management library, no custom routing, and no UI framework beyond Tailwind. Adding shadcn/ui later is `npx shadcn@latest init` away.
 
+UI design decisions — tokens, typography, motion, states — live in [DESIGN.md](./DESIGN.md); read it before changing the interface.
+
 ## Local development
 
 The frontend talks to a locally-running FastAPI backend through Vite's dev-server proxy. Start both:

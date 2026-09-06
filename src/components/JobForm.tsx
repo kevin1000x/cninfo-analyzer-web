@@ -5,9 +5,16 @@ import {
   type FinancialDataMode,
 } from "@/lib/financialData";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui";
 
 const REPORT_TYPES = ["annual", "semi_annual", "quarterly"] as const;
 type ReportType = (typeof REPORT_TYPES)[number];
+
+const REPORT_TYPE_LABELS: Record<ReportType, string> = {
+  annual: "年报",
+  semi_annual: "半年报",
+  quarterly: "季报",
+};
 
 const TNI_MODES = [
   {
@@ -108,118 +115,190 @@ export function JobForm({ onSubmit, disabled }: Props) {
   return (
     <form
       onSubmit={handleSubmit}
-      className="flex flex-col gap-5 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900"
+      className="flex flex-col gap-6 rounded-[10px] border border-border bg-surface p-5 shadow-[var(--shadow-panel)] sm:p-6"
     >
       <Field
+        id="codes"
         label="股票代码"
-        hint="多个代码用空格、逗号或换行分隔；每个必须是 6 位数字"
+        hint="空格、逗号或换行分隔"
         error={codeError}
       >
         <textarea
+          id="codes"
+          name="company-codes"
           rows={3}
           value={codesText}
           onChange={(e) => setCodesText(e.target.value)}
-          placeholder="600000  600519"
+          placeholder="如 600000  600519"
           spellCheck={false}
+          autoComplete="off"
+          aria-describedby="codes-count"
           className={cn(
-            "w-full rounded-md border bg-transparent px-3 py-2 font-mono text-sm",
-            "border-zinc-300 focus:border-zinc-900 focus:outline-none",
-            "dark:border-zinc-700 dark:focus:border-zinc-300",
-            codeError && "border-red-500 focus:border-red-500",
+            "w-full resize-y rounded-md border bg-surface-2 px-3 py-2.5",
+            "font-mono text-sm tracking-wide transition-colors duration-150 ease-out-expo",
+            "placeholder:text-fg-4",
+            "focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none",
+            codeError
+              ? "border-red-500/60 focus:border-red-500 focus:ring-red-500/15"
+              : "border-border-strong",
           )}
         />
-        <div className="text-xs text-zinc-500">
-          已识别 <strong>{codes.valid.length}</strong> 个；
+        <div id="codes-count" className="text-xs text-fg-3">
+          已识别{" "}
+          <strong className="font-mono font-medium text-fg tabular-nums">
+            {codes.valid.length}
+          </strong>{" "}
+          个
           {codes.invalid.length > 0 && (
-            <span className="text-red-500">
+            <span className="ml-2 text-red-600 dark:text-red-400">
               已忽略 {codes.invalid.length} 个非法
             </span>
           )}
         </div>
       </Field>
 
-      <Field label="年份范围" error={yearRangeError}>
-        <div className="flex items-center gap-2 text-sm">
-          <YearInput value={yearStart} onChange={setYearStart} />
-          <span className="text-zinc-500">至</span>
-          <YearInput value={yearEnd} onChange={setYearEnd} />
-          <span className="ml-2 text-xs text-zinc-500">
-            共 {years.length} 年
-          </span>
-        </div>
-      </Field>
-
-      <Field label="报告类型">
-        <div className="flex gap-2">
-          {REPORT_TYPES.map((rt) => (
-            <button
-              type="button"
-              key={rt}
-              onClick={() => setReportType(rt)}
-              className={cn(
-                "rounded-md border px-3 py-1.5 text-sm transition-colors",
-                reportType === rt
-                  ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
-                  : "border-zinc-300 hover:border-zinc-500 dark:border-zinc-700 dark:hover:border-zinc-500",
-              )}
-            >
-              {rt}
-            </button>
-          ))}
-        </div>
-      </Field>
-
-      <Field label="TNI 计算">
-        <div className="flex flex-col gap-2">
-          {TNI_MODES.map((m) => (
-            <label
-              key={m.value}
-              className={cn(
-                "flex cursor-pointer items-start gap-3 rounded-md border p-3 transition-colors",
-                tniMode === m.value
-                  ? "border-zinc-900 bg-zinc-50 dark:border-zinc-300 dark:bg-zinc-800/40"
-                  : "border-zinc-200 hover:border-zinc-400 dark:border-zinc-800 dark:hover:border-zinc-600",
-              )}
-            >
-              <input
-                type="radio"
-                name="tni"
-                checked={tniMode === m.value}
-                onChange={() => setTniMode(m.value)}
-                className="mt-1"
-              />
-              <div className="text-sm">
-                <div className="font-medium">{m.label}</div>
-                <div className="text-xs text-zinc-500">{m.hint}</div>
-              </div>
-            </label>
-          ))}
-        </div>
-      </Field>
-
-      <div className="flex items-center justify-between">
-        <div className="text-xs text-zinc-500">
-          总任务数：<strong>{totalTasks}</strong>
-          {overLimit && (
-            <span className="ml-2 text-red-500">超过上限 100，请缩小范围</span>
-          )}
-        </div>
-        <button
-          type="submit"
-          disabled={!canSubmit}
-          className={cn(
-            "rounded-md px-4 py-2 text-sm font-medium transition-colors",
-            "bg-zinc-900 text-white hover:bg-zinc-700",
-            "disabled:cursor-not-allowed disabled:bg-zinc-300",
-            "dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300 dark:disabled:bg-zinc-700 dark:disabled:text-zinc-500",
-          )}
+      <div className="grid gap-6 sm:grid-cols-2">
+        <Field
+          id="year-start"
+          label="年份范围"
+          error={yearRangeError}
+          hint={yearRangeError ? undefined : `共 ${years.length} 年`}
         >
-          {submitting ? "提交中…" : "提交任务"}
-        </button>
+          <div className="flex items-center gap-2">
+            <YearInput
+              id="year-start"
+              value={yearStart}
+              onChange={setYearStart}
+              invalid={!!yearRangeError}
+              ariaLabel="起始年份"
+            />
+            <span className="text-xs text-fg-4">至</span>
+            <YearInput
+              id="year-end"
+              value={yearEnd}
+              onChange={setYearEnd}
+              invalid={!!yearRangeError}
+              ariaLabel="结束年份"
+            />
+          </div>
+        </Field>
+
+        <Field id="report-type-seg" label="报告类型">
+          <div
+            id="report-type-seg"
+            role="group"
+            aria-label="报告类型"
+            className="flex rounded-md border border-border bg-surface-2 p-0.5"
+          >
+            {REPORT_TYPES.map((rt) => (
+              <button
+                type="button"
+                key={rt}
+                onClick={() => setReportType(rt)}
+                aria-pressed={reportType === rt}
+                className={cn(
+                  "flex-1 cursor-pointer rounded-[5px] px-2 py-1.5 text-[13px] font-medium",
+                  "transition-colors duration-150 ease-out-expo",
+                  "focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none",
+                  reportType === rt
+                    ? "bg-surface text-fg shadow-sm"
+                    : "text-fg-3 hover:text-fg",
+                )}
+              >
+                {REPORT_TYPE_LABELS[rt]}
+              </button>
+            ))}
+          </div>
+        </Field>
+      </div>
+
+      <Field id="tni-group" label="TNI 计算">
+        <div
+          id="tni-group"
+          role="radiogroup"
+          aria-label="TNI 计算方式"
+          className="flex flex-col gap-2"
+        >
+          {TNI_MODES.map((m) => {
+            const selected = tniMode === m.value;
+            return (
+              <label
+                key={m.value}
+                className={cn(
+                  "flex cursor-pointer items-start gap-3 rounded-md border p-3",
+                  "transition-colors duration-150 ease-out-expo",
+                  "focus-within:ring-2 focus-within:ring-accent/40 focus-within:outline-none",
+                  selected
+                    ? "border-accent/50 bg-accent-soft"
+                    : "border-border hover:border-border-strong",
+                )}
+              >
+                <input
+                  type="radio"
+                  name="tni"
+                  value={m.value}
+                  checked={selected}
+                  onChange={() => setTniMode(m.value)}
+                  className="sr-only"
+                />
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "mt-0.5 h-4 w-4 shrink-0 rounded-full border-2 transition-colors duration-150 ease-out-expo",
+                    selected ? "border-accent" : "border-border-strong",
+                  )}
+                  style={selected ? { borderWidth: 5 } : undefined}
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-sm font-medium">{m.label}</span>
+                  <span className="text-xs leading-relaxed text-fg-3">
+                    {m.hint}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </Field>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+        <div className="text-xs text-fg-3">
+          总任务数{" "}
+          <strong
+            className={cn(
+              "font-mono text-sm font-semibold tabular-nums",
+              overLimit ? "text-red-600 dark:text-red-400" : "text-fg",
+            )}
+          >
+            {totalTasks}
+          </strong>
+          {overLimit && (
+            <span className="ml-2 text-red-600 dark:text-red-400">
+              超过上限 100，请缩小范围
+            </span>
+          )}
+        </div>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={!canSubmit}
+          aria-live="polite"
+        >
+          {submitting ? (
+            <>
+              <Spinner /> 提交中…
+            </>
+          ) : (
+            "提交任务"
+          )}
+        </Button>
       </div>
 
       {error && (
-        <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div
+          role="alert"
+          className="rounded-md border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-700 dark:text-red-300"
+        >
           {error}
         </div>
       )}
@@ -228,44 +307,104 @@ export function JobForm({ onSubmit, disabled }: Props) {
 }
 
 function Field({
+  id,
   label,
   hint,
   error,
   children,
 }: {
+  id: string;
   label: string;
   hint?: string;
   error?: string | null;
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-baseline justify-between">
-        <label className="text-sm font-medium">{label}</label>
-        {hint && <span className="text-xs text-zinc-500">{hint}</span>}
+    <div className="flex flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <label
+          htmlFor={id}
+          className="text-sm font-medium focus-visible:outline-none"
+        >
+          {label}
+        </label>
+        {hint && (
+          <span
+            className={cn(
+              "text-xs",
+              error ? "text-red-600 dark:text-red-400" : "text-fg-3",
+            )}
+          >
+            {error ?? hint}
+          </span>
+        )}
       </div>
       {children}
-      {error && <div className="text-xs text-red-500">{error}</div>}
+      {!hint && error && (
+        <div className="text-xs text-red-600 dark:text-red-400">{error}</div>
+      )}
     </div>
   );
 }
 
 function YearInput({
+  id,
   value,
   onChange,
+  invalid,
+  ariaLabel,
 }: {
+  id: string;
   value: number;
   onChange(v: number): void;
+  invalid: boolean;
+  ariaLabel: string;
 }) {
   return (
     <input
+      id={id}
+      name={id}
       type="number"
+      inputMode="numeric"
+      aria-label={ariaLabel}
       value={value}
       onChange={(e) => onChange(parseInt(e.target.value, 10) || value)}
       min={MIN_YEAR}
       max={CURRENT_YEAR + 1}
-      className="w-24 rounded-md border border-zinc-300 bg-transparent px-2 py-1.5 font-mono text-sm focus:border-zinc-900 focus:outline-none dark:border-zinc-700 dark:focus:border-zinc-300"
+      className={cn(
+        "w-24 rounded-md border bg-surface-2 px-2.5 py-1.5",
+        "font-mono text-sm tabular-nums transition-colors duration-150 ease-out-expo",
+        "focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none",
+        invalid ? "border-red-500/60" : "border-border-strong",
+      )}
     />
+  );
+}
+
+function Spinner() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      className="h-3.5 w-3.5 animate-spin"
+    >
+      <circle
+        cx="8"
+        cy="8"
+        r="6.5"
+        fill="none"
+        stroke="currentColor"
+        strokeOpacity="0.25"
+        strokeWidth="2.5"
+      />
+      <path
+        d="M14.5 8A6.5 6.5 0 0 0 8 1.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 }
 

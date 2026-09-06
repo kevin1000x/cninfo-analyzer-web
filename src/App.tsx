@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { JobForm } from "@/components/JobForm";
 import { StreamView } from "@/components/StreamView";
 import { ResultCard } from "@/components/ResultCard";
+import { Button, Chip, Logomark } from "@/components/ui";
 import { createJob, getJob } from "@/lib/api";
 import { loadActiveJobId, saveActiveJobId } from "@/lib/jobStore";
 import type { CreateJobRequest, JobEvent } from "@/lib/types";
@@ -12,6 +13,14 @@ interface FinalState {
   resultPath: string | null;
   error: string | null;
 }
+
+const PIPELINE_STEPS = [
+  { name: "下载公告", detail: "巨潮资讯网批量抓取" },
+  { name: "解析 PDF", detail: "定位 MD&A 节选" },
+  { name: "文本分析", detail: "情感测度 · Fog 可读性" },
+  { name: "TNI 指标", detail: "创新度 z-score（可选）" },
+  { name: "保存结果", detail: "导出 xlsx 汇总表" },
+];
 
 function App() {
   const [jobId, setJobId] = useState<string | null>(null);
@@ -103,55 +112,106 @@ function App() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-4xl px-4 py-8">
-      <header className="mb-8 flex items-baseline justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">cninfo-analyzer</h1>
-          <p className="text-sm text-zinc-500">
-            巨潮年报情感 + TNI 创新度分析
-          </p>
-        </div>
-        {jobId && (
-          <button
-            onClick={handleReset}
-            className="text-xs text-zinc-500 underline hover:text-zinc-900 dark:hover:text-zinc-100"
+    <div className="flex min-h-dvh flex-col">
+      <header className="sticky top-0 z-10 border-b border-border bg-canvas/85 backdrop-blur-sm">
+        <div className="mx-auto flex h-12 w-full max-w-3xl items-center justify-between px-4">
+          <div className="flex items-center gap-2.5">
+            <Logomark className="h-6 w-6" />
+            <span className="text-sm font-semibold tracking-tight">
+              cninfo-analyzer
+            </span>
+            <span className="hidden text-xs text-fg-4 sm:inline">
+              年报文本分析工作台
+            </span>
+          </div>
+          <a
+            href="https://github.com/kevin1000x/cninfo-financial-analyzer"
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs font-medium text-fg-3 transition-colors duration-150 ease-out-expo hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas focus-visible:outline-none rounded-sm"
           >
-            重置
-          </button>
-        )}
+            GitHub ↗
+          </a>
+        </div>
       </header>
 
-      {!jobId && <JobForm onSubmit={handleSubmit} />}
-
-      {jobId && (
-        <div className="flex flex-col gap-4">
-          <StreamView key={jobId} jobId={jobId} onTerminal={handleTerminal} />
-          {final?.status === "done" && (
-            <ResultCard
-              jobId={jobId}
-              rows={final.rows}
-              resultPath={final.resultPath}
-              onReset={handleReset}
-            />
-          )}
-          {final?.status === "error" && (
-            <div className="rounded-xl border border-red-300 bg-red-50 p-6 dark:border-red-900 dark:bg-red-950">
-              <div className="text-sm font-medium text-red-900 dark:text-red-100">
-                ✗ 任务失败
-              </div>
-              <pre className="mt-2 whitespace-pre-wrap text-xs text-red-700 dark:text-red-300">
-                {final.error}
-              </pre>
-              <button
-                onClick={handleReset}
-                className="mt-3 rounded-md border border-zinc-400 bg-white px-3 py-1.5 text-xs font-medium hover:border-zinc-600 dark:border-zinc-600 dark:bg-zinc-900 dark:hover:border-zinc-400"
-              >
-                新任务
-              </button>
+      <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-10">
+        {!jobId && (
+          <section className="mb-10">
+            <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-balance">
+              年报文本分析工作台
+            </h1>
+            <p className="mt-2 max-w-xl text-sm leading-relaxed text-fg-2 text-pretty">
+              提交股票代码与年份范围，流水线自动完成公告下载、PDF
+              解析、情感与可读性测度、TNI 创新度计算，并导出 xlsx 汇总表。
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Chip>数据源 · 巨潮资讯网</Chip>
+              <Chip>情感 · 可读性 · TNI</Chip>
+              <Chip>输出 · xlsx</Chip>
             </div>
-          )}
-        </div>
-      )}
+          </section>
+        )}
+
+        {!jobId && <JobForm onSubmit={handleSubmit} />}
+
+        {jobId && (
+          <div className="flex flex-col gap-4">
+            <StreamView key={jobId} jobId={jobId} onTerminal={handleTerminal} />
+            {final?.status === "done" && (
+              <ResultCard
+                jobId={jobId}
+                rows={final.rows}
+                resultPath={final.resultPath}
+                onReset={handleReset}
+              />
+            )}
+            {final?.status === "error" && (
+              <div
+                role="alert"
+                className="rounded-[10px] border border-red-500/30 bg-surface p-5 shadow-[var(--shadow-panel)]"
+              >
+                <div className="flex items-center gap-2 text-sm font-medium text-red-600 dark:text-red-400">
+                  <span aria-hidden="true">✕</span> 任务失败
+                </div>
+                <pre className="log-scroll mt-3 max-h-48 overflow-y-auto rounded-md border border-border bg-surface-2 p-3 font-mono text-xs whitespace-pre-wrap text-fg-2">
+                  {final.error}
+                </pre>
+                <Button onClick={handleReset} className="mt-4">
+                  新任务
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!jobId && (
+          <section aria-label="流水线阶段" className="mt-12">
+            <h2 className="text-xs font-medium tracking-widest text-fg-4 uppercase">
+              流水线
+            </h2>
+            <ol className="mt-4 grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-5 sm:gap-x-3">
+              {PIPELINE_STEPS.map((step, i) => (
+                <li key={step.name} className="flex flex-col gap-1">
+                  <span className="font-mono text-[11px] text-fg-4 tabular-nums">
+                    {String(i + 1).padStart(2, "0")}
+                  </span>
+                  <span className="text-[13px] font-medium text-fg">
+                    {step.name}
+                  </span>
+                  <span className="text-xs leading-snug text-fg-3">
+                    {step.detail}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+      </main>
+
+      <footer className="mx-auto w-full max-w-3xl px-4 pb-8 text-xs text-fg-4">
+        数据来源：巨潮资讯网（CNINFO）· 分析结果仅供研究参考
+      </footer>
     </div>
   );
 }
