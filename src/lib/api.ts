@@ -55,6 +55,18 @@ export function streamUrl(jobId: string): string {
   return `${BASE}/jobs/${jobId}/stream`;
 }
 
+/**
+ * Ask the backend to terminate a running job and free the single job slot.
+ * Answers 202 — the runner only flags the job, and the pump thread publishes
+ * the terminal `cancelled` status over SSE once the worker process is dead.
+ */
+export async function cancelJob(
+  jobId: string,
+): Promise<{ job_id: string; cancel_requested: boolean }> {
+  const resp = await fetch(`${BASE}/jobs/${jobId}/cancel`, { method: "POST" });
+  return asJson<{ job_id: string; cancel_requested: boolean }>(resp);
+}
+
 export function resultUrl(jobId: string): string {
   return `${BASE}/jobs/${jobId}/result`;
 }

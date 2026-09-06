@@ -1,6 +1,14 @@
 // Mirrors the SSE payloads emitted by api/runner._publish on the backend.
+// Each payload also carries `seq`, the job-global monotonic id that goes out
+// as the SSE `id:` line. The UI reads it from MessageEvent.lastEventId (see
+// lib/sse.ts), not from the parsed body, so it is not modelled here.
 
-export type JobStatus = "pending" | "running" | "done" | "error";
+export type JobStatus =
+  | "pending"
+  | "running"
+  | "done"
+  | "error"
+  | "cancelled";
 
 export type JobEvent =
   | { type: "status"; status: string }

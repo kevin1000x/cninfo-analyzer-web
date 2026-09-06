@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { JobEvent, JobStatus } from "@/lib/types";
-import { streamUrl } from "@/lib/api";
+import { ApiError, cancelJob, streamUrl } from "@/lib/api";
+import { advanceEventId } from "@/lib/sse";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -23,7 +24,13 @@ export function StreamView({ jobId, onTerminal }: Props) {
   const [events, setEvents] = useState<RenderEvent[]>([]);
   const [status, setStatus] = useState<JobStatus>("pending");
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const seq = useRef(0);
+  // Watermark for SSE dedupe. Scoped to the component instance, which is
+  // scoped to the job (the parent renders with `key={jobId}`), so it survives
+  // the reconnects it has to filter and resets with the job it belongs to.
+  const lastEventId = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -35,6 +42,11 @@ export function StreamView({ jobId, onTerminal }: Props) {
     };
 
     const handler = (raw: MessageEvent<string>, fallbackType: string) => {
+      // EventSource replays the whole history on every auto-reconnect.
+      const nextId = advanceEventId(raw.lastEventId, lastEventId.current);
+      if (nextId === null) return;
+      lastEventId.current = nextId;
+
       try {
         const data = JSON.parse(raw.data) as JobEvent;
         push(data);
@@ -91,6 +103,26 @@ export function StreamView({ jobId, onTerminal }: Props) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [events.length]);
 
+  const handleCancel = async () => {
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      await cancelJob(jobId);
+      // Nothing to update: the terminal `cancelled` status arrives over the
+      // open SSE stream, and setting it here would race that event.
+    } catch (err) {
+      setCancelError(
+        err instanceof ApiError
+          ? `取消被拒绝（${err.status}）：任务可能已经结束`
+          : "取消请求失败",
+      );
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const active = status === "pending" || status === "running";
+
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
       <header className="flex items-center justify-between border-b border-zinc-200 px-4 py-2 text-sm dark:border-zinc-800">
@@ -99,9 +131,25 @@ export function StreamView({ jobId, onTerminal }: Props) {
           <span className="font-medium">任务 {jobId.slice(0, 8)}</span>
           <span className="text-xs text-zinc-500">{events.length} 条事件</span>
         </div>
-        {streamError && (
-          <span className="text-xs text-red-500">{streamError}</span>
-        )}
+        <div className="flex items-center gap-3">
+          {streamError && (
+            <span className="text-xs text-red-500">{streamError}</span>
+          )}
+          {cancelError && (
+            <span className="text-xs text-amber-600 dark:text-amber-400">
+              {cancelError}
+            </span>
+          )}
+          {active && (
+            <button
+              onClick={() => void handleCancel()}
+              disabled={cancelling}
+              className="rounded-md border border-zinc-300 px-2 py-0.5 text-xs font-medium text-zinc-700 hover:border-red-400 hover:text-red-600 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-red-700 dark:hover:text-red-400"
+            >
+              {cancelling ? "取消中…" : "取消任务"}
+            </button>
+          )}
+        </div>
       </header>
 
       <div
@@ -129,7 +177,9 @@ function StatusDot({ status }: { status: JobStatus }) {
         ? "bg-emerald-500"
         : status === "error"
           ? "bg-red-500"
-          : "bg-zinc-400";
+          : status === "cancelled"
+            ? "bg-zinc-500"
+            : "bg-zinc-400";
   return (
     <span
       className={cn("h-2.5 w-2.5 rounded-full", color)}
