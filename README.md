@@ -51,6 +51,50 @@ npx wrangler pages secret put API_TOKEN  # same value uvicorn was started with
 
 `API_BASE` must be a **named** tunnel; quick tunnels (`*.trycloudflare.com`) don't support SSE.
 
+## 可审计问答（`#/audit`）
+
+第二个视图，接的是 **另一个后端**：finaudit 的问答服务。它和批量分析链路不共用任何东西 ——
+不同的路由、不同的 Pages secret、不同的形态：
+
+| | `/api/proxy/*` | `/api/audit/*` |
+|---|---|---|
+| 后端 | cninfo FastAPI | finaudit 问答服务 |
+| 形态 | 有状态任务，单任务，并发 429，SSE 流 | **无状态请求–响应**，无任务、无流 |
+| 用途 | 提交一批年报，看日志，下 xlsx | 问一个问题，拿一个数 + 一条可复核的证据链 |
+
+设计意图与三条硬约束（覆盖面先于输入框、真实/合成必须分得开、答案卡正文逐字来自服务端）
+写在 `DESIGN.md` 的「第二个视图」一节。
+
+### 本地开发
+
+```bash
+# 终端 1 —— finaudit 问答服务（无状态，零 Web 框架依赖）
+cd /path/to/finaudit-agent
+PYTHONPATH=src python -m service.api      # 监听 8100
+
+# 终端 2 —— 前端
+npm run dev                                # http://localhost:5173/#/audit
+```
+
+`vite.config.ts` 把 `/api/audit/*` 转发到 `http://localhost:8100`。
+问答服务绑回环地址时不需要令牌；**绑非回环地址且没设令牌会拒绝启动**（有意如此：
+「设了才检查」会让「部署时忘了配」变成一个完全敞开、且没有任何一处会响的服务）。
+
+### 生产部署：多两个 Pages secret
+
+```bash
+npx wrangler pages secret put AUDIT_API_BASE   # 问答服务的 origin，不带尾斜杠
+npx wrangler pages secret put AUDIT_API_TOKEN  # = 服务端的 FINAUDIT_API_TOKEN
+```
+
+两个名字不同但必须是同一个值：Pages 这边叫 `AUDIT_API_TOKEN`，服务那边读 `FINAUDIT_API_TOKEN`。
+
+`functions/api/audit/[[path]].ts` 只放行 `coverage` 与 `answer` 两条路径 ——
+它带着 bearer token 转发，等于以「已认证调用方」的身份出去，
+catch-all 会把这份权限交给任何人能写进 URL 的路径。
+
+未配置这两个 secret 时该页显示「没能问到服务」，**不影响批量分析那一页**。
+
 ## Layout
 
 ```
