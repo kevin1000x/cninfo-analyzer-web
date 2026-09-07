@@ -83,11 +83,18 @@ npm run dev                                # http://localhost:5173/#/audit
 ### 生产部署：多两个 Pages secret
 
 ```bash
-npx wrangler pages secret put AUDIT_API_BASE   # 问答服务的 origin，不带尾斜杠
-npx wrangler pages secret put AUDIT_API_TOKEN  # = 服务端的 FINAUDIT_API_TOKEN
+npx wrangler pages secret put AUDIT_API_BASE        # 问答服务的 origin，不带尾斜杠
+npx wrangler pages secret put AUDIT_API_TOKEN       # = 服务端的 FINAUDIT_API_TOKEN
+npx wrangler pages secret put AUDIT_PLATFORM_TOKEN  # 可选：托管平台自己的门禁令牌
 ```
 
-两个名字不同但必须是同一个值：Pages 这边叫 `AUDIT_API_TOKEN`，服务那边读 `FINAUDIT_API_TOKEN`。
+`AUDIT_API_TOKEN` 与服务端的 `FINAUDIT_API_TOKEN` 必须是同一个值（两边名字不同）。
+
+**为什么会有两个令牌、两个头**：问答服务跑在一个 **private** 的 Hugging Face Space 上，
+平台自己的门禁吃 `Authorization: Bearer <hf_token>`。两个令牌塞不进一个头，所以
+服务自己的令牌走 `X-Finaudit-Token`，`Authorization` 留给平台。
+没配 `AUDIT_PLATFORM_TOKEN` 时（public Space、或没有自带门禁的托管），
+两个头都发我们自己的令牌 —— 同一份 Function 两种情形都能用。
 
 `functions/api/audit/[[path]].ts` 只放行 `coverage` 与 `answer` 两条路径 ——
 它带着 bearer token 转发，等于以「已认证调用方」的身份出去，

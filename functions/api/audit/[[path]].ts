@@ -13,14 +13,25 @@
 // a hosting question that is still open.
 //
 // Required Pages secrets (never commit them):
-//   AUDIT_API_BASE   — origin of the finaudit service, no trailing slash
-//   AUDIT_API_TOKEN  — bearer token the service was started with
+//   AUDIT_API_BASE        — origin of the finaudit service, no trailing slash
+//   AUDIT_API_TOKEN       — the service's own token (FINAUDIT_API_TOKEN over there)
+//   AUDIT_PLATFORM_TOKEN  — OPTIONAL. The hosting platform's own gate token.
 //
-// The token only ever exists server-side; the browser never sees it.
+// Why two tokens and two headers:
+//
+// The service is hosted on a *private* Hugging Face Space, and the platform's
+// own gate reads `Authorization: Bearer <hf_token>`. Two tokens cannot share
+// one header, so the service reads its own from `X-Finaudit-Token` and leaves
+// `Authorization` to the platform. When AUDIT_PLATFORM_TOKEN is unset (public
+// Space, or a host with no gate of its own) we send our token on both headers,
+// so the same Function works either way.
+//
+// Neither token ever reaches the browser.
 
 interface Env {
   AUDIT_API_BASE: string;
   AUDIT_API_TOKEN: string;
+  AUDIT_PLATFORM_TOKEN?: string;
 }
 
 interface PagesContext {
@@ -70,10 +81,19 @@ export const onRequest = async (ctx: PagesContext): Promise<Response> => {
   for (const [k, v] of request.headers.entries()) {
     const key = k.toLowerCase();
     if (HOP_BY_HOP.has(key)) continue;
-    if (key === "host" || key === "authorization" || key === "cookie") continue;
+    // Strip anything a caller might use to impersonate the proxy's own auth.
+    if (key === "host" || key === "cookie") continue;
+    if (key === "authorization" || key === "x-finaudit-token") continue;
     fwdHeaders.set(k, v);
   }
-  fwdHeaders.set("Authorization", `Bearer ${env.AUDIT_API_TOKEN}`);
+  // Our own token always goes on our own header.
+  fwdHeaders.set("X-Finaudit-Token", env.AUDIT_API_TOKEN);
+  // `Authorization` belongs to the platform gate when there is one; otherwise
+  // it carries our token too, for a host that only understands bearer auth.
+  fwdHeaders.set(
+    "Authorization",
+    `Bearer ${env.AUDIT_PLATFORM_TOKEN || env.AUDIT_API_TOKEN}`,
+  );
 
   let upstream: Response;
   try {
