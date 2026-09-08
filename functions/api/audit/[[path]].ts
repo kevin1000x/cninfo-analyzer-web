@@ -1,6 +1,6 @@
 // Same-origin proxy for the finaudit answering service.
 //
-// This is a SECOND backend, deliberately on its own route and its own secrets.
+// A SECOND backend, deliberately on its own route and its own secrets.
 // Do not fold it into functions/api/proxy/[[path]].ts:
 //
 //   /api/proxy/*  → cninfo FastAPI. Stateful job runner, one job at a time,
@@ -8,23 +8,28 @@
 //   /api/audit/*  → finaudit. Stateless request/response. No jobs, no
 //                   streaming, nothing shared between two requests.
 //
-// Sharing one route would mean sharing one API_BASE, which would mean the
-// stateless service lives wherever the stateful one lives — quietly deciding
-// a hosting question that is still open.
+// As of 2026-09-08 both happen to run in the same container: Hugging Face
+// stopped issuing new Docker Spaces to free accounts, and that Space predates
+// the change, so finaudit is mounted into it at /audit/*. That is a hosting
+// accident, not a merge — separate tokens, separate failure modes, separate
+// error handling below. Keeping the routes apart is what lets either one move
+// to its own origin later by changing one variable instead of this file.
 //
 // Required Pages secrets (never commit them):
-//   AUDIT_API_BASE        — origin of the finaudit service, no trailing slash
+//   AUDIT_API_BASE        — origin (and path prefix) of the finaudit service,
+//                           no trailing slash. Today:
+//                           https://rgt07-cninfo-financial-analyzer.hf.space/audit
 //   AUDIT_API_TOKEN       — the service's own token (FINAUDIT_API_TOKEN over there)
 //   AUDIT_PLATFORM_TOKEN  — OPTIONAL. The hosting platform's own gate token.
 //
 // Why two tokens and two headers:
 //
-// The service is hosted on a *private* Hugging Face Space, and the platform's
-// own gate reads `Authorization: Bearer <hf_token>`. Two tokens cannot share
-// one header, so the service reads its own from `X-Finaudit-Token` and leaves
-// `Authorization` to the platform. When AUDIT_PLATFORM_TOKEN is unset (public
-// Space, or a host with no gate of its own) we send our token on both headers,
-// so the same Function works either way.
+// The Space is public, so today there is no platform gate and AUDIT_PLATFORM_TOKEN
+// is unset — we send our own token on both headers and the service reads it from
+// `X-Finaudit-Token`. The split exists for the other case: a *private* Space
+// gates on `Authorization: Bearer <hf_token>`, and two tokens cannot share one
+// header. Keeping them apart now means that switch is a variable, not a code
+// change, on the day it is needed.
 //
 // Neither token ever reaches the browser.
 
