@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AuditView } from "@/AuditView";
+import { CheckView } from "@/CheckView";
 import { JobForm } from "@/components/JobForm";
 import { StreamView } from "@/components/StreamView";
 import { ResultCard } from "@/components/ResultCard";
@@ -13,7 +13,10 @@ import type { CreateJobRequest, JobEvent } from "@/lib/types";
 //
 //   批量分析   — cninfo pipeline behind /api/proxy/*. Stateful job runner,
 //                one job at a time, SSE.
-//   可审计问答 — finaudit behind /api/audit/*. Stateless request/response.
+//   结论核查 — finaudit behind /api/audit/*. Stateless request/response.
+//   The route id stays `audit` on purpose: the URL #/audit is already in
+//   circulation (it is the demo link), and renaming it would break every
+//   place that link was pasted. The label changed; the address did not.
 //
 // The tab is a real link plus the URL hash, not a router: the repo has no
 // routing library on purpose, and <a href> is what makes Cmd-click,
@@ -22,7 +25,7 @@ type View = "batch" | "audit";
 
 const VIEWS: Array<{ id: View; label: string; href: string }> = [
   { id: "batch", label: "批量分析", href: "#/" },
-  { id: "audit", label: "可审计问答", href: "#/audit" },
+  { id: "audit", label: "结论核查", href: "#/audit" },
 ];
 
 function readHash(): View {
@@ -181,7 +184,7 @@ function App() {
       </header>
 
       <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-10">
-        {view === "audit" && <AuditView />}
+        {view === "audit" && <CheckView />}
 
         {/*
           `bootChecked` gates only the batch view: it is waiting to hear whether

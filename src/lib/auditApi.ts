@@ -84,6 +84,67 @@ export interface AnswerResponse {
   coverage_note?: string;
 }
 
+/**
+ * One verdict on one claim. The set is CLOSED at five (`D-041` §3) — if a
+ * sixth ever shows up here, the server changed a decision, not a detail.
+ *
+ * `NOT_COVERED` and `NOT_CHECKABLE` are SUCCESSFUL outcomes, not errors.
+ * "We can't check this" is the honest answer when coverage is deliberately
+ * narrow, and the UI must not style them as failures.
+ */
+export type Verdict =
+  | "CONSISTENT"
+  | "INCONSISTENT"
+  | "AMBIGUOUS_BASIS"
+  | "NOT_COVERED"
+  | "NOT_CHECKABLE";
+
+/** What the server decided the whole paste was. Shown first, never hidden. */
+export type ReadAs = "QUESTION" | "STATEMENT";
+
+export interface Claim {
+  text: string;
+  verdict: Verdict;
+  verdict_meaning: string;
+  /** What was actually sent downstream — differs from `text` when context was inherited. */
+  asked: string | null;
+  stated_value: string | null;
+  stated_text: string | null;
+  reason: string;
+  /**
+   * Non-null when subject/period were carried over from an earlier sentence.
+   *
+   * 🔴 Render it. If the system inherited the WRONG company or year, the
+   * reader has to be able to see that at a glance — that is the whole point
+   * of printing how the input was read.
+   */
+  inherited: string | null;
+  answer: Answer | null;
+}
+
+export interface VerifyReport {
+  text: string;
+  read_as: ReadAs;
+  claims: Claim[];
+  /** All five keys always present — a missing key and a zero are not the same thing. */
+  counts: Record<Verdict, number>;
+  /** Only when `read_as === "QUESTION"`: the plain answering path, unchanged. */
+  answer: Answer | null;
+}
+
+export interface VerifyResponse {
+  report: VerifyReport;
+  /**
+   * The report page, already rendered by the server.
+   *
+   * 🔴 Same rule as `AnswerResponse.page`: render VERBATIM. There is exactly
+   * one human-readable contract and it lives server-side (`render_report`).
+   */
+  page: string;
+  /** Present when a model was configured but unreachable this request. */
+  model_note?: string;
+}
+
 export class AuditApiError extends Error {
   public readonly status: number;
   constructor(status: number, message: string) {
@@ -126,6 +187,33 @@ export async function ask(
     signal,
   });
   return asJson<AnswerResponse>(resp);
+}
+
+/**
+ * The one input box (`D-041` §1).
+ *
+ * Send a paragraph; the server decides whether it is a question or a set of
+ * claims to check. There is deliberately no mode flag on this call: checking
+ * is a SUPERSET of asking (to check "净利率 50.6%" the system must compute
+ * 净利率 first), so a client-side toggle would be a second, competing answer
+ * to a question the server already answers — and the server's answer is the
+ * one printed on the report.
+ */
+export async function verify(
+  text: string,
+  signal?: AbortSignal,
+): Promise<VerifyResponse> {
+  const resp = await fetch(`${BASE}/verify`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    // One string. No file upload, no CSV, no pasted spreadsheet.
+    // A pasted CONCLUSION is a claim to be judged; a pasted STATEMENT OF
+    // ACCOUNTS would be the user's own financial data, and accepting it would
+    // remove the compliance premise the whole project rests on (`D-010`).
+    body: JSON.stringify({ text }),
+    signal,
+  });
+  return asJson<VerifyResponse>(resp);
 }
 
 /** Group coverage rows by company so the panel lists companies, not rows. */

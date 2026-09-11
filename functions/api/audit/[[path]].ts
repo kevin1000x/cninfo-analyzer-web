@@ -60,7 +60,7 @@ const HOP_BY_HOP = new Set([
 // pass-through: this proxy carries a bearer token, so anything it forwards is
 // forwarded *as an authenticated caller*. A catch-all would hand that
 // authority to any path someone can put in a URL.
-const ALLOWED = new Set(["coverage", "answer"]);
+const ALLOWED = new Set(["coverage", "answer", "verify"]);
 
 export const onRequest = async (ctx: PagesContext): Promise<Response> => {
   const { request, env, params } = ctx;
@@ -73,7 +73,9 @@ export const onRequest = async (ctx: PagesContext): Promise<Response> => {
 
   const segments = params.path ?? [];
   if (segments.length !== 1 || !ALLOWED.has(segments[0])) {
-    return json(404, { detail: "只有 GET /coverage 与 POST /answer" });
+    return json(404, {
+      detail: "只有 GET /coverage、POST /verify 与 POST /answer",
+    });
   }
   if (request.method !== "GET" && request.method !== "POST") {
     return json(405, { detail: "只接受 GET 与 POST" });

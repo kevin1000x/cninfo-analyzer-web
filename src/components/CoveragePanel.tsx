@@ -9,7 +9,7 @@ interface Props {
 }
 
 /*
- * Scope before input (see DESIGN.md § 可审计问答).
+ * Scope before input (see DESIGN.md § 结论核查).
  *
  * The product's whole claim is that every answer is auditable. The fastest way
  * to lose that claim is to look like it can answer about any company, then
