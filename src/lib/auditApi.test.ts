@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { byCompany, verify, type CoverageRow } from "./auditApi";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { byCompany, getCoverage, verify, type CoverageRow } from "./auditApi";
 
 function row(p: Partial<CoverageRow>): CoverageRow {
   return {
@@ -83,7 +83,7 @@ describe("verify", () => {
    */
   function stubFetch(status: number, body: unknown) {
     const calls: Array<{ url: string; init: RequestInit }> = [];
-    globalThis.fetch = ((url: string, init: RequestInit) => {
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
       calls.push({ url, init });
       return Promise.resolve(
         new Response(JSON.stringify(body), {
@@ -91,14 +91,20 @@ describe("verify", () => {
           headers: { "Content-Type": "application/json" },
         }),
       );
-    }) as unknown as typeof fetch;
+    });
     return calls;
   }
+
+  afterEach(() => vi.unstubAllGlobals());
 
   const report = {
     text: "600519 2023 年资产负债率 17.98%",
     read_as: "STATEMENT" as const,
-    claims: [],
+    claims: [{
+      text: "600519 2023 年资产负债率 17.98%", verdict: "CONSISTENT",
+      verdict_meaning: "数值一致", reason: "一致", inherited: null,
+      answer: { refused: false, evidence: { data_source: "annual-report:sample" } },
+    }],
     counts: {
       CONSISTENT: 1,
       INCONSISTENT: 0,
@@ -140,7 +146,7 @@ describe("verify", () => {
   });
 
   it("keeps all five verdict counts, including the zeros", async () => {
-    stubFetch(200, { report, page: "" });
+    stubFetch(200, { report, page: "报告" });
     const got = await verify("x");
     // A missing key and a zero are not the same thing to a reader.
     expect(Object.keys(got.report.counts).sort()).toEqual([
@@ -150,5 +156,47 @@ describe("verify", () => {
       "NOT_CHECKABLE",
       "NOT_COVERED",
     ]);
+  });
+
+  it("keeps evidence verbatim by original claim index, and supports older servers", async () => {
+    const page = "报告\n  证据 1\n";
+    stubFetch(200, { report, page, evidence: ["  证据 1\n"] });
+    expect((await verify("x")).evidence).toEqual(["  证据 1\n"]);
+    stubFetch(200, { report, page });
+    expect((await verify("x")).evidence).toBeUndefined();
+  });
+
+  it.each([null, [null], [], ["串条"], ["证据", "多余"], [123]].map(evidence => ({ evidence })))(
+    "falls back to the complete original when the evidence index is invalid (%#)",
+    async ({ evidence }) => {
+      stubFetch(200, { report, page: "证据", evidence });
+      const result = await verify("x");
+      expect(result.page).toBe("证据");
+      expect(result.evidence).toBeUndefined();
+    },
+  );
+
+  it.each([
+    null, {}, { page: 123, report }, { page: "", report },
+    { page: "报告", report: { ...report, read_as: "OTHER" } },
+    { page: "报告", report: { ...report, counts: {} } },
+    { page: "报告", report: { ...report, claims: [] } },
+    { page: "报告", report: { ...report, claims: [{ ...report.claims[0], verdict: "OTHER" }] } },
+    { page: "报告", report: { ...report, claims: [{ ...report.claims[0], reason: {} }] } },
+    { page: "报告", report: { ...report, claims: [{ ...report.claims[0], answer: null }] } },
+    { page: "报告", report: { ...report, counts: { ...report.counts, CONSISTENT: 2 } } },
+  ])("does not trust incomplete verification response (%#)", async body => {
+    stubFetch(200, body);
+    await expect(verify("x")).rejects.toThrow("核查报告");
+  });
+
+  it("requires a recognised source and notice before showing coverage", async () => {
+    stubFetch(200, { rows: [row({ nature: "real" })] });
+    await expect(getCoverage()).rejects.toThrow("覆盖清单");
+    stubFetch(200, { notice: "示例", rows: [{ ...row({}), nature: "unknown" }] });
+    await expect(getCoverage()).rejects.toThrow("覆盖清单");
+    const coverage = { rows: [row({})], notice: "示例", counts: { total: 1, real: 0, synthetic: 1 } };
+    stubFetch(200, coverage);
+    await expect(getCoverage()).resolves.toEqual(coverage);
   });
 });

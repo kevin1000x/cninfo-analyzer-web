@@ -1,0 +1,80 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { Claim, VerifyReport } from "@/lib/auditApi";
+import { VerdictList } from "./VerdictList";
+
+function claim(verdict: Claim["verdict"], source?: string): Claim {
+  return {
+    verdict,
+    text: "原声明",
+    verdict_meaning: "",
+    reason: "服务端理由",
+    asked: null,
+    stated_text: null,
+    stated_value: null,
+    inherited: source ? "主体 600519 承自前一句" : null,
+    answer: source ? {
+      question: "", question_sha256: "", metric_id: null, metric_version: null,
+      entity: "600519", period: 2023, value: null, refused: false, refusal: null,
+      flags: [], deferred_flags: [], evidence: { data_source: source }, gate: null,
+    } : null,
+  };
+}
+
+const report: VerifyReport = {
+  text: "",
+  read_as: "STATEMENT",
+  claims: [
+    claim("NOT_CHECKABLE"),
+    claim("CONSISTENT", "annual-report:600519_2023"),
+    claim("INCONSISTENT", "fixture:synthetic-01"),
+  ],
+  counts: {
+    CONSISTENT: 1, INCONSISTENT: 1, AMBIGUOUS_BASIS: 0,
+    NOT_COVERED: 0, NOT_CHECKABLE: 1,
+  },
+  answer: null,
+};
+
+function render(evidence?: (string | null)[]) {
+  return renderToStaticMarkup(<VerdictList report={report} evidence={evidence} />);
+}
+
+describe("VerdictList", () => {
+  it("offers all five filters and the selected total, even with zero counts", () => {
+    const html = render();
+    expect(html.match(/<button /g)).toHaveLength(6);
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(html.match(/disabled=""/g)).toHaveLength(2);
+    expect(html).toContain("口径未声明");
+    expect(html).toContain("核不了");
+    expect(html).toContain("主体 600519 承自前一句");
+  });
+
+  it("keeps source and escaped evidence with their original claim numbers", () => {
+    const rows = render([null, "条目二\n   缩进", "<b>条目三</b>"]).split("<li ");
+    expect(rows[1]).not.toContain("完整报告");
+    expect(rows[2]).toContain("条目二\n   缩进");
+    expect(rows[2]).not.toContain("合成样例");
+    expect(rows[3]).toContain('value="3"');
+    expect(rows[3]).toContain("合成样例");
+    expect(rows[3]).toContain("<summary");
+    expect(rows[3]).toContain("&lt;b&gt;条目三&lt;/b&gt;");
+    expect(rows[3]).not.toContain("条目二");
+  });
+
+  it("points to the full report without guessing missing evidence positions", () => {
+    for (const evidence of [
+      undefined,
+      ["错位"],
+      [null, null, ""],
+      [null, "   ", null],
+      "错位字" as unknown as string[],
+    ]) {
+      const html = render(evidence);
+      expect(html).not.toContain("错位");
+      expect(html).not.toContain("<details");
+      expect(html.match(/完整报告/g)).toHaveLength(2);
+    }
+  });
+});

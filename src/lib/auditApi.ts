@@ -134,6 +134,8 @@ export interface VerifyReport {
 
 export interface VerifyResponse {
   report: VerifyReport;
+  /** Same order as claims. A null slot means that claim has no evidence page. */
+  evidence?: (string | null)[];
   /**
    * The report page, already rendered by the server.
    *
@@ -169,7 +171,19 @@ async function asJson<T>(resp: Response): Promise<T> {
 }
 
 export async function getCoverage(signal?: AbortSignal): Promise<Coverage> {
-  return asJson<Coverage>(await fetch(`${BASE}/coverage`, { signal }));
+  const data = await asJson<Coverage>(await fetch(`${BASE}/coverage`, { signal }));
+  if (
+    typeof data?.notice !== "string" || !data.notice.trim() ||
+    !Array.isArray(data.rows) ||
+    !data.rows.every(r =>
+      (r?.nature === "real" || r?.nature === "synthetic") &&
+      typeof r.stock_code === "string" && typeof r.short_name === "string" &&
+      Number.isInteger(r.fiscal_year)
+    )
+  ) {
+    throw new AuditApiError(502, "覆盖清单不完整，请重新加载。");
+  }
+  return data;
 }
 
 export async function ask(
@@ -187,6 +201,60 @@ export async function ask(
     signal,
   });
   return asJson<AnswerResponse>(resp);
+}
+
+const verdicts: Record<Verdict, number> = {
+  CONSISTENT: 0,
+  INCONSISTENT: 0,
+  AMBIGUOUS_BASIS: 0,
+  NOT_COVERED: 0,
+  NOT_CHECKABLE: 0,
+};
+
+function hasSource(answer: Answer) {
+  const source = answer?.evidence?.data_source;
+  return typeof answer?.refused === "boolean" && !!answer.evidence &&
+    (source == null || typeof source === "string");
+}
+
+// A malformed successful HTTP response should not turn into a blank report,
+// a missing verdict, or an uncaught exception while rendering the results.
+function validReport(data: VerifyResponse) {
+  if (typeof data?.page !== "string" || !data.page.trim() ||
+      (data.model_note != null && typeof data.model_note !== "string")) return false;
+  const report = data.report;
+  if (!Array.isArray(report?.claims) || !report.counts) return false;
+  if (report.read_as === "QUESTION") {
+    if (report.claims.length || !report.answer || !hasSource(report.answer)) return false;
+  } else if (report.read_as !== "STATEMENT" || !report.claims.length || report.answer !== null) {
+    return false;
+  }
+  const counts = { ...verdicts };
+  for (const c of report.claims) {
+    if (typeof c?.text !== "string" || typeof c.reason !== "string" ||
+        (c.inherited !== null && typeof c.inherited !== "string") ||
+        typeof c.verdict !== "string" || !Object.hasOwn(counts, c.verdict)) return false;
+    if (c.answer === null) {
+      if (c.verdict !== "NOT_CHECKABLE" && c.verdict !== "NOT_COVERED") return false;
+    } else if (!hasSource(c.answer)) return false;
+    counts[c.verdict]++;
+  }
+  return (Object.keys(counts) as Verdict[]).every(v => report.counts[v] === counts[v]);
+}
+
+function aligned(data: VerifyResponse) {
+  const { evidence, page, report } = data;
+  if (!Array.isArray(evidence) || evidence.length !== report.claims.length) return false;
+  // Only accept verbatim snippets in report order. Never split or rewrite the page.
+  let next = 0;
+  return evidence.every((snippet, i) => {
+    if (report.claims[i].answer === null) return snippet === null;
+    if (typeof snippet !== "string" || !snippet.trim()) return false;
+    const at = page.indexOf(snippet, next);
+    if (at < 0) return false;
+    next = at + snippet.length;
+    return true;
+  });
 }
 
 /**
@@ -213,7 +281,12 @@ export async function verify(
     body: JSON.stringify({ text }),
     signal,
   });
-  return asJson<VerifyResponse>(resp);
+  const data = await asJson<VerifyResponse>(resp);
+  if (!validReport(data)) {
+    throw new AuditApiError(502, "核查报告不完整，请重试。");
+  }
+  if (data.evidence !== undefined && !aligned(data)) delete data.evidence;
+  return data;
 }
 
 /** Group coverage rows by company so the panel lists companies, not rows. */

@@ -1,22 +1,9 @@
-import { Chip } from "@/components/ui";
+import { useState } from "react";
+import { Button, Chip } from "@/components/ui";
 import type { Claim, Verdict, VerifyReport } from "@/lib/auditApi";
 
-/*
- * An INDEX into the check report, not a retelling of it.
- *
- * Every string here is copied verbatim out of the JSON — the claim text, the
- * verdict's own meaning, the reason, what was inherited. Nothing is
- * paraphrased, because the one human-readable contract lives server-side
- * (`render_report`) and is printed below this, in full. Same rule as
- * EvidenceCard: a second, prettier rendering in the browser would be a
- * version nobody has reviewed.
- *
- * 🔴 What this component must never do: style NOT_COVERED or NOT_CHECKABLE as
- * errors. "We can't check this" is a CORRECT outcome — coverage is narrow on
- * purpose, and what that buys is that every number we can check was checked
- * field by field by a person who signed for it. Painting it red would sell
- * the deliberate trade as a defect.
- */
+// Keep the server's claim text, reason, inherited context and evidence verbatim.
+// Only INCONSISTENT uses red. Both uncheckable outcomes stay neutral.
 
 type Tone = "neutral" | "success" | "warn" | "danger";
 
@@ -47,31 +34,89 @@ const ORDER: Verdict[] = [
   "NOT_CHECKABLE",
 ];
 
-export function VerdictList({ report }: { report: VerifyReport }) {
+interface VerdictListProps {
+  report: VerifyReport;
+  evidence?: (string | null)[];
+}
+
+export function VerdictList({ report, evidence }: VerdictListProps) {
+  const [view, setView] = useState({
+    report,
+    revision: 0,
+    filter: null as Verdict | null,
+  });
+  // Re-checking the same text still gives us a new report. Reset the filter
+  // and re-key native disclosures together, before showing any of its rows.
+  if (view.report !== report) {
+    setView({ report, revision: view.revision + 1, filter: null });
+  }
+
+  // A missing slot could shift every subsequent page onto the wrong claim.
+  const pages =
+    Array.isArray(evidence) && evidence.length === report.claims.length
+      ? evidence
+      : undefined;
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        {/* All five, always — a missing chip and a zero are not the same thing. */}
-        {ORDER.map((v) => (
-          <Chip key={v} tone={TONE[v].chip}>
-            {LABEL[v]} {report.counts[v] ?? 0}
-          </Chip>
-        ))}
+    <div className="flex min-w-0 flex-col gap-3">
+      <div role="group" aria-label="按判定筛选" className="flex flex-wrap items-center gap-1.5">
+        {[null, ...ORDER].map((v) => {
+          const total = v ? report.counts[v] ?? 0 : report.claims.length;
+          const selected = view.filter === v;
+          return (
+            <Button
+              key={v ?? "all"}
+              type="button"
+              size="sm"
+              aria-pressed={selected}
+              disabled={!!v && !total}
+              onClick={() => setView({ ...view, filter: v })}
+              className={
+                selected
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-border text-fg-2"
+              }
+            >
+              {v ? LABEL[v] : "全部"}
+              <span className="font-mono tabular-nums">{total}</span>
+            </Button>
+          );
+        })}
       </div>
 
-      <ol className="flex flex-col gap-2.5">
-        {report.claims.map((c, i) => (
-          <ClaimRow key={i} index={i + 1} claim={c} />
-        ))}
+      <ol className="flex min-w-0 flex-col gap-2.5">
+        {/* Both the ordinal and the evidence use the pre-filter index. */}
+        {report.claims.map((claim, i) =>
+          !view.filter || claim.verdict === view.filter ? (
+            <ClaimRow
+              key={`${view.revision}-${i}`}
+              index={i + 1}
+              claim={claim}
+              evidence={pages?.[i]}
+            />
+          ) : null,
+        )}
       </ol>
     </div>
   );
 }
 
-function ClaimRow({ index, claim }: { index: number; claim: Claim }) {
+function ClaimRow({
+  index,
+  claim,
+  evidence,
+}: {
+  index: number;
+  claim: Claim;
+  evidence?: string | null;
+}) {
   const tone = TONE[claim.verdict];
+  const synthetic = claim.answer?.evidence?.data_source?.startsWith("fixture:");
   return (
-    <li className="rounded-md border border-border bg-surface-2 px-3 py-2.5">
+    <li
+      value={index}
+      className="min-w-0 rounded-md border border-border bg-surface-2 px-3 py-2.5 wrap-anywhere"
+    >
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span aria-hidden className="text-sm">
           {tone.mark}
@@ -79,28 +124,45 @@ function ClaimRow({ index, claim }: { index: number; claim: Claim }) {
         <span className="font-mono text-xs text-fg-3 tabular-nums">
           {index}.
         </span>
-        <span className="text-[13px] leading-relaxed font-medium text-fg text-pretty">
+        <span className="min-w-0 flex-1 basis-28 text-[13px] leading-relaxed font-medium text-fg text-pretty">
           {claim.text}
         </span>
-        <Chip tone={tone.chip} className="ml-auto">
-          {LABEL[claim.verdict]}
-        </Chip>
+        <div className="ml-auto flex flex-wrap items-baseline justify-end gap-1.5">
+          {synthetic ? (
+            <Chip tone="warn" className="border-dashed">合成样例 · 不是真实公司</Chip>
+          ) : null}
+          <Chip tone={tone.chip}>{LABEL[claim.verdict]}</Chip>
+        </div>
       </div>
 
-      {/*
-        🔴 Inherited subject/period, printed. If the system carried over the
-        wrong company or the wrong year, this line is where the reader sees it.
-        Dropping it to save a row would hide precisely the mistake that is
-        hardest to catch from the verdict alone.
-      */}
       {claim.inherited ? (
-        <p className="mt-1.5 font-mono text-xs text-fg-3">（{claim.inherited}）</p>
+        <p className="mt-1.5 font-mono text-xs text-fg-2">（{claim.inherited}）</p>
       ) : null}
 
       {claim.reason ? (
         <p className="mt-1.5 text-xs leading-relaxed text-fg-2 text-pretty">
           {claim.reason}
         </p>
+      ) : null}
+
+      {typeof evidence === "string" && evidence.trim() ? (
+        <details className="group mt-1.5">
+          <summary className="w-fit cursor-pointer rounded-md py-1.5 text-xs font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+            <span className="group-open:hidden">查看证据</span>
+            <span className="hidden group-open:inline">收起证据</span>
+            <span className="sr-only"> · 第 {index} 条</span>
+          </summary>
+          <pre
+            tabIndex={0}
+            role="region"
+            aria-label={`第 ${index} 条证据原文`}
+            className="log-scroll mt-1 max-h-96 overflow-auto rounded-md border border-border bg-surface p-3 font-mono text-xs leading-[1.75] whitespace-pre-wrap wrap-anywhere text-fg-2 focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            {evidence}
+          </pre>
+        </details>
+      ) : claim.verdict !== "NOT_CHECKABLE" ? (
+        <p className="mt-1.5 text-xs text-fg-2">逐条证据未返回，请查看下方完整报告。</p>
       ) : null}
     </li>
   );

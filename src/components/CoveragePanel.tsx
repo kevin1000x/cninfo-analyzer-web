@@ -1,10 +1,11 @@
 import { useMemo } from "react";
-import { Chip } from "@/components/ui";
+import { Button, Chip } from "@/components/ui";
 import { byCompany, type Coverage } from "@/lib/auditApi";
 
 interface Props {
   coverage: Coverage | null;
   error: string | null;
+  onRetry?(): void;
   onPick(stockCode: string, year: number): void;
 }
 
@@ -18,7 +19,7 @@ interface Props {
  * top of an audit report rather than in a note at the back.
  */
 
-export function CoveragePanel({ coverage, error, onPick }: Props) {
+export function CoveragePanel({ coverage, error, onPick, onRetry }: Props) {
   // The parent holds the question text, so this panel re-renders on every
   // keystroke. No React Compiler in this build, so memo it by hand.
   // Must sit above the early returns: hook order cannot depend on a branch.
@@ -33,19 +34,19 @@ export function CoveragePanel({ coverage, error, onPick }: Props) {
         <div className="text-sm font-medium text-red-600 dark:text-red-400">
           取不到覆盖清单
         </div>
-        <p className="mt-1.5 text-xs leading-relaxed text-fg-2">
-          {error}
-          <br />
-          清单没加载出来之前不要提问 ——
-          不知道有哪些数据，答案是真是假也判断不了。
-        </p>
+        <p className="mt-1.5 text-xs leading-relaxed text-fg-2 wrap-anywhere">{error}</p>
+        {onRetry && (
+          <Button type="button" className="mt-3" onClick={onRetry}>
+            重新加载
+          </Button>
+        )}
       </section>
     );
   }
 
   if (!coverage) {
     return (
-      <section className="rounded-[10px] border border-border bg-surface p-4 text-sm text-fg-3 shadow-[var(--shadow-panel)]">
+      <section role="status" className="rounded-[10px] border border-border bg-surface p-4 text-sm text-fg-2 shadow-[var(--shadow-panel)]">
         正在读取覆盖清单…
       </section>
     );
@@ -56,23 +57,22 @@ export function CoveragePanel({ coverage, error, onPick }: Props) {
 
   return (
     <section className="rounded-[10px] border border-border bg-surface shadow-[var(--shadow-panel)]">
-      <header className="border-b border-border px-4 py-2.5">
-        <h2 className="text-xs font-medium tracking-widest text-fg-4 uppercase">
-          我们手上有哪些数据
-        </h2>
+      <header className="flex flex-wrap items-baseline justify-between gap-1 border-b border-border px-4 py-3">
+        <h2 className="text-sm font-semibold">数据覆盖范围</h2>
+        <span className="text-xs text-fg-2">点击公司和年份填入问题</span>
       </header>
 
       <div className="px-4 py-3.5">
         {/* Server-authored: the counts and the caveat are one sentence written
             by the side that knows the truth. Rendered verbatim. */}
-        <p className="text-[13px] leading-relaxed text-fg-2 text-pretty">
+        <p className="text-[13px] leading-relaxed text-fg-2 whitespace-pre-wrap wrap-anywhere">
           {coverage.notice}
         </p>
 
         {real.length > 0 ? (
           <Group
             label="真实年报"
-            hint="巨潮资讯网年报原文，逐字段人工核对过"
+            hint="巨潮资讯网，仅覆盖逐字段核对过的数据"
             tone="real"
             companies={real}
             onPick={onPick}
@@ -88,11 +88,8 @@ export function CoveragePanel({ coverage, error, onPick }: Props) {
           />
         ) : null}
 
-        <p className="mt-4 border-t border-border pt-3 text-xs leading-relaxed text-fg-3">
-          清单之外的公司会得到一次说明原因的拒答，
-          <span className="font-medium text-fg-2">不会得到一个编出来的数</span>
-          。
-          「我们没有这家公司」与「这家公司没有这个指标」是两件事，页面上分开说。
+        <p className="mt-3 border-t border-border pt-3 text-xs leading-relaxed text-fg-2">
+          清单之外的公司或年度会返回「核不了」和原因。数据未覆盖，不代表公司没有这项指标。
         </p>
       </div>
     </section>
@@ -122,14 +119,14 @@ function Group({
       : "border-dashed border-amber-500/40 bg-amber-500/[0.06] hover:border-amber-500/70";
 
   return (
-    <div className="mt-4">
+    <div className="mt-3">
       <div className="flex flex-wrap items-baseline gap-x-2">
         {/* shrink-0: without it the four-character label gets squeezed by the
             hint and breaks mid-word on a phone ("合成夹 / 具"). */}
         <span className="shrink-0 text-[13px] font-medium text-fg">
           {label}
         </span>
-        <span className="text-xs text-fg-3">{hint}</span>
+        <span className="text-xs text-fg-2">{hint}</span>
         {tone === "synthetic" ? (
           <Chip tone="warn" className="ml-auto">
             不是真实公司
@@ -150,14 +147,14 @@ function Group({
               <button
                 type="button"
                 onClick={() => onPick(c.stock_code, y)}
-                aria-label={`把 ${c.short_name || c.stock_code} ${y} 年填进提问框`}
-                className={`cursor-pointer touch-manipulation rounded-md border px-2 py-1 text-xs transition-[transform,border-color,background-color] duration-150 ease-out-expo active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas focus-visible:outline-none ${chip}`}
+                aria-label={`把 ${tone === "real" ? c.short_name : "合成样例"} ${c.stock_code} ${y} 年填进提问框`}
+                className={`cursor-pointer min-h-9 touch-manipulation rounded-md border px-2.5 py-1.5 text-xs transition-transform duration-150 ease-out-expo active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas focus-visible:outline-none ${chip}`}
               >
                 <span className="font-mono tabular-nums">{c.stock_code}</span>
-                {c.short_name ? (
+                {tone === "real" && c.short_name ? (
                   <span className="ml-1.5 text-fg-2">{c.short_name}</span>
                 ) : null}
-                <span className="ml-1.5 font-mono text-fg-3 tabular-nums">
+                <span className="ml-1.5 font-mono text-fg-2 tabular-nums">
                   {y}
                 </span>
               </button>
