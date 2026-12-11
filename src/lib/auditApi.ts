@@ -250,6 +250,8 @@ function aligned(data: VerifyResponse) {
   return evidence.every((snippet, i) => {
     if (report.claims[i].answer === null) return snippet === null;
     if (typeof snippet !== "string" || !snippet.trim()) return false;
+    const hash = report.claims[i].answer?.evidence.execution_hash;
+    if (hash != null && (typeof hash !== "string" || !hash || !snippet.includes(hash))) return false;
     const at = page.indexOf(snippet, next);
     if (at < 0) return false;
     next = at + snippet.length;

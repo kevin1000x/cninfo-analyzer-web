@@ -190,6 +190,18 @@ describe("verify", () => {
     await expect(verify("x")).rejects.toThrow("核查报告");
   });
 
+  it("does not mistake a summary mention for the original evidence of that claim", async () => {
+    const claim = { ...report.claims[0], answer: {
+      refused: false, evidence: { data_source: "annual-report:sample", execution_hash: "run-A" },
+    }};
+    const withHash = { ...report, claims: [claim] };
+    const page = "报告摘要\n依据 run-A";
+    stubFetch(200, { report: withHash, page, evidence: ["报告摘要"] });
+    expect((await verify("x")).evidence).toBeUndefined();
+    stubFetch(200, { report: withHash, page, evidence: ["依据 run-A"] });
+    expect((await verify("x")).evidence).toEqual(["依据 run-A"]);
+  });
+
   it("requires a recognised source and notice before showing coverage", async () => {
     stubFetch(200, { rows: [row({ nature: "real" })] });
     await expect(getCoverage()).rejects.toThrow("覆盖清单");

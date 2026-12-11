@@ -109,6 +109,8 @@ def check(browser, width, theme):
     report.wait_for()
     assert report.locator("li").count() == 2
     capture("margin")
+    if folder := os.environ.get("AUDIT_SCREENSHOTS"):
+        filters.locator("..").screenshot(path=Path(folder) / f"{width}-margin-claims.png")
     edit.fill("900001 2023 年毛利率 50.6%")
     button("核一遍").click()
     report.wait_for()
