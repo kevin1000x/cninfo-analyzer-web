@@ -20,6 +20,9 @@ ORIGIN = "http://127.0.0.1:5173"
 def local_service(command, cwd, port):
     # Do not test against, or terminate, a service the developer already has open.
     with socket.socket() as sock:
+        if os.name == "posix":
+            # Match HTTPServer and Vite on immediate reruns after TIME_WAIT.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", port))
     env = dict(os.environ, FINAUDIT_API_TOKEN="", FINAUDIT_MODEL_KEY="")
     with subprocess.Popen(command, cwd=cwd, env=env) as process:
@@ -41,7 +44,8 @@ def local_service(command, cwd, port):
 
 def check(browser, width, theme):
     context = browser.new_context(
-        viewport={"width": width, "height": 880}, color_scheme=theme, reduced_motion="reduce"
+        viewport={"width": width, "height": 880}, color_scheme=theme, reduced_motion="reduce",
+        device_scale_factor=2 if width == 1360 else 1,
     )
     context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
     page = context.new_page()
