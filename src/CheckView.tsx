@@ -70,8 +70,8 @@ export function CheckView() {
     setText(draft);
   }
 
-  function pick(code: string, year: number) {
-    edit(`${code} ${year} 年的资产负债率是多少？`);
+  function pick(code: string, year: number, metric = "资产负债率") {
+    edit(`${code} ${year} 年的${metric}是多少？`);
     input.current?.focus();
   }
 

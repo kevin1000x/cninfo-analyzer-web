@@ -262,6 +262,26 @@ describe("verify", () => {
     await expect(verify("x")).rejects.toMatchObject({ status: 502 });
   });
 
+  const metric = { id: "return_on_total_assets", name: "总资产收益率", version: 2, aliases: ["ROA"] };
+  const covered = { rows: [row({})], notice: "示例", counts: { total: 1, real: 0, synthetic: 1 } };
+
+  it("keeps registered metrics separate from the data coverage counts", async () => {
+    const body = { ...covered, metrics: [metric, { ...metric, id: "x", name: "甲", aliases: [] }] };
+    const calls = stubFetch(200, body);
+    await expect(getCoverage()).resolves.toEqual(body);
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    null, "ROA", [], [null], [metric, metric], [{ ...metric, id: "   " }],
+    [{ ...metric, name: "" }], [{ ...metric, version: 0 }],
+    [{ ...metric, version: "2" }], [{ ...metric, aliases: "ROA" }],
+    [{ ...metric, aliases: [null] }], [{ ...metric, aliases: [" "] }],
+  ].map(metrics => ({ metrics })))("ignores a malformed optional catalog without hiding coverage (%#)", async ({ metrics }) => {
+    stubFetch(200, { ...covered, metrics });
+    await expect(getCoverage()).resolves.toEqual(covered);
+  });
+
   it("requires a recognised source and notice before showing coverage", async () => {
     stubFetch(200, { rows: [row({ nature: "real" })] });
     await expect(getCoverage()).rejects.toThrow("覆盖清单");

@@ -139,6 +139,39 @@ def check(browser, width, theme):
     report.wait_for()
     assert "合成样例" in report.locator("li").inner_text()
 
+    # Search and selection stay local. Only an explicit click replaces the draft.
+    picker = page.locator("summary").filter(has_text="按指标提问")
+    picker.press("Enter")
+    search = page.get_by_role("searchbox", name="搜索名称或别名")
+    metrics = page.get_by_role("combobox", name="登记指标")
+    companies = page.get_by_role("combobox", name="公司与年度")
+    before = len(posts)
+    search.fill("未知指标")
+    expect(metrics).to_be_disabled()
+    expect(button("填入问题")).to_be_disabled()
+    search.fill(" ｒｏａ ")
+    metrics.select_option(label="总资产收益率")
+    companies.select_option("synthetic:900001:2023")
+    expect(page.get_by_text("合成样例 · 虚构数据", exact=True)).to_be_visible()
+    companies.select_option("real:600519:2023")
+    expect(edit).to_have_value("900001 2023 年毛利率 50.6%")
+    expect(report).to_be_visible()
+    capture("catalog")
+    button("填入问题").press("Enter")
+    expect(edit).to_have_value("600519 2023 年的总资产收益率是多少？")
+    expect(edit).to_be_focused()
+    expect(report).not_to_be_attached()
+    assert len(posts) == before
+    search.fill("毛利率")
+    expect(button("填入问题")).to_be_disabled()
+    metrics.select_option(label="毛利率")
+    button("填入问题").click()
+    assert len(posts) == before
+    edit.press("Control+Enter")
+    report.wait_for()
+    assert "0.919649" in full.text_content()
+    picker.press("Enter")
+
     # Simulate a server predating indexed evidence, then an invalid response.
     endpoint = "**/api/audit/verify"
     legacy = {key: value for key, value in result.items() if key != "evidence"}
@@ -170,6 +203,20 @@ def check(browser, width, theme):
     pending[0].abort()
     expect(button("核一遍")).to_be_enabled()
     assert not report.count() and not errors, errors
+
+    # Older coverage responses still offer the original company shortcuts.
+    def old_coverage(route):
+        coverage = route.fetch().json()
+        coverage.pop("metrics", None)
+        route.fulfill(json=coverage)
+
+    page.route("**/api/audit/coverage", old_coverage)
+    page.reload()
+    edit.wait_for()
+    expect(picker).not_to_be_attached()
+    page.locator('button[aria-label*="600309"]').first.click()
+    expect(edit).to_have_value("600309 2019 年的资产负债率是多少？")
+    assert not errors, errors
     print(width, theme, "passed", flush=True)
     context.close()
 

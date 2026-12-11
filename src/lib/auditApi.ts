@@ -32,7 +32,16 @@ export interface CoverageRow {
   short_name: string;
 }
 
+export interface MetricDefinition {
+  id: string;
+  name: string;
+  version: number;
+  aliases: string[];
+}
+
 export interface Coverage {
+  /** Registered definitions only. No guarantee a report contains the inputs. */
+  metrics?: MetricDefinition[];
   rows: CoverageRow[];
   counts: { real: number; synthetic: number; total: number };
   /** Server-authored. Render it verbatim — do not summarise or drop it. */
@@ -196,6 +205,15 @@ async function asJson<T>(resp: Response): Promise<T> {
   return (await resp.json()) as T;
 }
 
+function validCatalog(metrics: MetricDefinition[]) {
+  const present = (s: unknown) => typeof s === "string" && !!s.trim();
+  return Array.isArray(metrics) && metrics.length > 0 &&
+    metrics.every(m =>
+      present(m?.id) && present(m.name) && Number.isSafeInteger(m.version) && m.version > 0 &&
+      Array.isArray(m.aliases) && m.aliases.every(present)
+    ) && new Set(metrics.map(m => m.id)).size === metrics.length;
+}
+
 export async function getCoverage(signal?: AbortSignal): Promise<Coverage> {
   const data = await requestJson<Coverage>("/coverage", { signal });
   if (
@@ -209,6 +227,8 @@ export async function getCoverage(signal?: AbortSignal): Promise<Coverage> {
   ) {
     throw new AuditApiError(502, "覆盖清单不完整，请重新加载。");
   }
+  // An optional picker must not make an older or partially upgraded service unusable.
+  if (data.metrics !== undefined && !validCatalog(data.metrics)) delete data.metrics;
   return data;
 }
 

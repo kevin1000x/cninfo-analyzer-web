@@ -1,12 +1,13 @@
 import { useMemo } from "react";
 import { Button, Chip } from "@/components/ui";
+import { MetricPicker } from "./MetricPicker";
 import { byCompany, type Coverage } from "@/lib/auditApi";
 
 interface Props {
   coverage: Coverage | null;
   error: string | null;
   onRetry?(): void;
-  onPick(stockCode: string, year: number): void;
+  onPick(stockCode: string, year: number, metric?: string): void;
 }
 
 /*
@@ -97,6 +98,9 @@ export function CoveragePanel({ coverage, error, onPick, onRetry }: Props) {
         <p className="mt-3 border-t border-border pt-3 text-xs leading-relaxed text-fg-2">
           清单之外的公司或年度会返回「核不了」和原因。数据未覆盖，不代表公司没有这项指标。
         </p>
+        {coverage.metrics?.length && companies.length ? (
+          <MetricPicker metrics={coverage.metrics} companies={companies} onPick={onPick} />
+        ) : null}
       </div>
     </section>
   );

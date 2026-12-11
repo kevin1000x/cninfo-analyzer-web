@@ -51,6 +51,32 @@ describe("audit input", () => {
     expect(root).toContain("不是真实公司");
     expect(root).toContain("border-dashed");
     expect(root).not.toContain("虚构简称");
+    expect(root).not.toContain("按指标提问");
+  });
+
+  it("offers the optional metric picker after coverage, with separate report types and no default choice", () => {
+    const coverage = {
+      notice: "覆盖有限",
+      rows: [
+        { nature: "real" as const, short_name: "贵州茅台", fixture_id: "real", stock_code: "600519", fiscal_year: 2023 },
+        { nature: "synthetic" as const, short_name: "虚构简称", fixture_id: "fixture", stock_code: "900001", fiscal_year: 2023 },
+      ],
+      counts: { real: 1, synthetic: 1, total: 2 },
+      metrics: [{ id: "return_on_total_assets", name: "总资产收益率", version: 2, aliases: ["ROA"] }],
+    };
+    const root = renderToStaticMarkup(<CoveragePanel coverage={coverage} error={null} onPick={ignore} />);
+    expect(root).toContain("按指标提问");
+    expect(root.indexOf("按指标提问")).toBeGreaterThan(root.indexOf("清单之外"));
+    expect(root).toContain("总资产收益率");
+    expect(root).toContain('type="search"');
+    expect(root).toContain('label="真实年报"');
+    expect(root).toContain('label="合成样例"');
+    expect(root).not.toContain("虚构简称");
+    expect(root).toMatch(/<button[^>]*disabled[^>]*>填入问题/);
+    const empty = renderToStaticMarkup(
+      <CoveragePanel coverage={{ ...coverage, rows: [] }} error={null} onPick={ignore} />,
+    );
+    expect(empty).not.toContain("按指标提问");
   });
 
   it("shows UTF-8 bytes even below the limit, without truncating pasted input", () => {
