@@ -1,0 +1,161 @@
+"""Optional end-to-end check against a local finaudit-agent checkout, with models off."""
+
+import argparse
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+from playwright.sync_api import expect, sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[2]
+ORIGIN = "http://127.0.0.1:5173"
+
+
+@contextmanager
+def local_service(command, cwd, port):
+    # Do not test against, or terminate, a service the developer already has open.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))
+    env = dict(os.environ, FINAUDIT_API_TOKEN="", FINAUDIT_MODEL_KEY="")
+    with subprocess.Popen(command, cwd=cwd, env=env) as process:
+        try:
+            for _ in range(150):
+                if process.poll() is not None:
+                    raise RuntimeError(f"Service on port {port} exited during startup")
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise TimeoutError(f"Local server on port {port} did not start")
+            yield
+        finally:
+            process.terminate()
+
+
+def check(browser, width, theme):
+    context = browser.new_context(
+        viewport={"width": width, "height": 880}, color_scheme=theme, reduced_motion="reduce"
+    )
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
+    page = context.new_page()
+    errors, posts = [], []
+    page.on("pageerror", lambda error: errors.append(error))
+    page.on("request", lambda req: posts.append(req.url) if req.method == "POST" else None)
+    page.goto(ORIGIN + "/#/audit")
+    edit = page.locator("textarea")
+    report = page.get_by_role("article", name="核查报告")
+    full = page.get_by_label("完整核查报告原文")
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def capture(name):
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if folder := os.environ.get("AUDIT_SCREENSHOTS"):
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=Path(folder) / f"{width}-{name}.png")
+
+    edit.wait_for()
+    page.evaluate("document.fonts.ready")
+    capture("input")
+    page.locator('button[aria-label*="600309"]').first.click()
+    assert "600309 2019" in edit.input_value() and "17.98" not in edit.input_value()
+    edit.press("Control+Enter")
+    report.wait_for()
+    assert "0.5464" in full.text_content()
+
+    page.locator("section summary").filter(has_text="合成样例").first.click()
+    page.locator('button[aria-label*="900001"]').first.click()
+    edit.press("Control+Enter")
+    report.wait_for()
+    assert "合成样例" in report.locator("header").inner_text()
+
+    button("五态示例").click()
+    expect(report).not_to_be_attached()
+    with page.expect_response("**/api/audit/verify") as api:
+        button("核一遍").click()
+    result = api.value.json()
+    report.wait_for()
+    assert result["page"] == full.text_content()
+    assert report.locator("li").count() == 5
+    assert report.locator("summary").count() == 4
+    capture("report")
+
+    filters = page.get_by_role("group", name="按判定筛选")
+    filters.get_by_role("button", name="不一致").click()
+    assert report.locator("li").count() == 1
+    report.locator("li[value='3'] summary").press("Enter")
+    snippet = report.locator("li pre").text_content()
+    assert snippet == result["evidence"][2] and "4.623892" in snippet
+    capture("evidence")
+    button("复制完整报告").click()
+    page.wait_for_function("""async () => (await navigator.clipboard.readText()) ===
+        document.querySelector('pre[aria-label=完整核查报告原文]').textContent""")
+    button("清空").click()
+    assert not edit.input_value() and not report.count()
+
+    edit.fill("财" * 3000)
+    button("核一遍").click()
+    assert len(posts) == 3 and len(edit.input_value()) == 3000
+    button("口径对照").click()
+    button("核一遍").click()
+    report.wait_for()
+    assert report.locator("li").count() == 2
+    capture("margin")
+    edit.fill("900001 2023 年毛利率 50.6%")
+    button("核一遍").click()
+    report.wait_for()
+    assert "合成样例" in report.locator("li").inner_text()
+
+    # Simulate a server predating indexed evidence, then an invalid response.
+    endpoint = "**/api/audit/verify"
+    legacy = {key: value for key, value in result.items() if key != "evidence"}
+    page.route(endpoint, lambda route: route.fulfill(json=legacy), times=1)
+    button("五态示例").click()
+    button("核一遍").click()
+    report.wait_for()
+    assert not report.locator("summary").count()
+    assert full.text_content() == result["page"]
+    page.route(endpoint, lambda route: route.fulfill(json={"report": {}, "page": "invalid"}), times=1)
+    button("核一遍").click()
+    button("重新核查").wait_for()
+    assert not report.count()
+    button("重新核查").click()
+    report.wait_for()
+
+    # An in-flight reply must never replace a new draft.
+    pending = []
+    page.route(endpoint, lambda route: pending.append(route))
+    with page.expect_request(endpoint):
+        button("核一遍").click()
+    button("正在核查…").wait_for()
+    edit.fill("新输入")
+    pending[0].abort()
+    expect(button("核一遍")).to_be_enabled()
+    assert not report.count() and not errors, errors
+    print(width, theme, "passed", flush=True)
+    context.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("agent", type=Path, help="Local finaudit-agent checkout")
+    args = parser.parse_args()
+    server = [
+        sys.executable, "-B", "-c",
+        "import sys; sys.path.insert(0, 'src'); from service import api; "
+        "api._provider = lambda: None; api.serve('127.0.0.1', 8100)",
+    ]
+    vite = ["node", "node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--strictPort"]
+    with local_service(server, args.agent, 8100), local_service(vite, ROOT, 5173), sync_playwright() as pw:
+        chromium = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM"))
+        check(chromium, 1360, "light")
+        check(chromium, 375, "dark")
+        chromium.close()

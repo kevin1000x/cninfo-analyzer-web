@@ -57,7 +57,12 @@ npx wrangler pages secret put API_TOKEN  # same value uvicorn was started with
 
 把一段财报分析结论粘进来（券商 AI、问财、雪球、任何 LLM 的输出），系统把它拆成
 可核声明**逐条判定**，每条附一条可独立复核的证据链。
-**一个输入框**：不带数就是提问，带数就是待核声明，系统自己判并把判定印在第一行。
+系统会在第一行说明如何理解输入。代码与年份不算待核数值。
+
+1. 在覆盖清单点选公司与年报年份，可填入单项问题。合成样例默认折叠，使用虚构公司与数值。
+2. 选择「口径对照」或「五态示例」，点击「核一遍」或按 Ctrl / ⌘ + Enter。只输入公开信息。服务配置模型后可能会向模型发送问题。
+3. 按判定筛选。选择「不一致」后，示例仍显示原来的第 3 条。展开「查看证据」，可核对同一条声明对应的原文。若服务尚未返回逐条证据，仍可查看下方完整报告。
+4. 「复制完整报告」始终复制服务端的完整原文，筛选不改变正文。编辑、清空或切换样例会取消未完成的请求并移除旧结果。
 
 ⚠️ URL 仍是 `#/audit`（那个链接已经在流通），改的是标签与内容，不是地址。它和批量分析链路不共用任何东西 ——
 不同的路由、不同的 Pages secret、不同的形态：
@@ -97,17 +102,27 @@ npx wrangler pages secret put AUDIT_PLATFORM_TOKEN  # 可选：托管平台自�
 
 `AUDIT_API_TOKEN` 与服务端的 `FINAUDIT_API_TOKEN` 必须是同一个值（两边名字不同）。
 
-**为什么会有两个令牌、两个头**：问答服务跑在一个 **private** 的 Hugging Face Space 上，
-平台自己的门禁吃 `Authorization: Bearer <hf_token>`。两个令牌塞不进一个头，所以
-服务自己的令牌走 `X-Finaudit-Token`，`Authorization` 留给平台。
-没配 `AUDIT_PLATFORM_TOKEN` 时（public Space、或没有自带门禁的托管），
-两个头都发我们自己的令牌 —— 同一份 Function 两种情形都能用。
+服务自己的令牌走 `X-Finaudit-Token`，平台令牌走 `Authorization`。
+未配 `AUDIT_PLATFORM_TOKEN` 时，两个请求头均使用服务令牌。
 
-`functions/api/audit/[[path]].ts` 只放行 `coverage` 与 `answer` 两条路径 ——
-它带着 bearer token 转发，等于以「已认证调用方」的身份出去，
-catch-all 会把这份权限交给任何人能写进 URL 的路径。
+`functions/api/audit/[[path]].ts` 只放行 `GET /coverage`、`POST /answer` 与 `POST /verify`。
+POST 需要 `application/json`。代理先限制字节数，再将固定长度的请求体转发到服务。
+代理不跟随重定向，响应禁止缓存。核查服务缺少必需配置时，覆盖清单提示重试，批量分析视图不受影响。
 
-未配置这两个 secret 时该页显示「没能问到服务」，**不影响批量分析那一页**。
+### 本机联调
+
+在本仓执行 `npm ci`。在同一 Python 环境安装配套仓的依赖和 Playwright，并安装 Chromium。
+下例假设两个仓的目录同级，且 5173、8100 端口空闲。配套仓需支持逐条证据。
+
+```sh
+python -m pip install -e ../finaudit-agent playwright
+python -m playwright install chromium
+python tests/browser/audit.py ../finaudit-agent
+```
+
+可设置 `CHROMIUM` 指向现有浏览器。脚本会启动并关闭本机 Vite 和核查服务，强制关闭模型。
+它在 1360 px 浅色和 375 px 深色页面验证证据索引、键盘输入、复制、切换、超限、失败重试与取消。
+使用 `AUDIT_SCREENSHOTS` 指定截图目录。该脚本使用 Vite 的开发代理，Pages 函数另由 `npm test` 以模拟上游测试。
 
 ## Layout
 

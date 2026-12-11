@@ -63,6 +63,13 @@ describe("VerdictList", () => {
     expect(rows[3]).not.toContain("条目二");
   });
 
+  it("does not promise a full-report evidence page for a claim past the cap", () => {
+    const pastCap = { ...report, claims: [claim("NOT_COVERED")] };
+    const html = renderToStaticMarkup(<VerdictList report={pastCap} evidence={[null]} />);
+    expect(html).toContain("服务端理由");
+    expect(html).not.toContain("完整报告");
+  });
+
   it("points to the full report without guessing missing evidence positions", () => {
     for (const evidence of [
       undefined,

@@ -73,7 +73,7 @@ export function VerdictList({ report, evidence }: VerdictListProps) {
               onClick={() => setView({ ...view, filter: v })}
               className={
                 selected
-                  ? "border-accent bg-accent-soft text-accent"
+                  ? "border-accent bg-accent-soft text-accent underline decoration-2 underline-offset-4"
                   : "border-border text-fg-2"
               }
             >
@@ -161,7 +161,7 @@ function ClaimRow({
             {evidence}
           </pre>
         </details>
-      ) : claim.verdict !== "NOT_CHECKABLE" ? (
+      ) : claim.answer != null ? (
         <p className="mt-1.5 text-xs text-fg-2">逐条证据未返回，请查看下方完整报告。</p>
       ) : null}
     </li>

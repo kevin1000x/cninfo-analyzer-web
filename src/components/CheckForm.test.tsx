@@ -47,6 +47,7 @@ describe("audit input", () => {
     expect(root).toContain("范围有限。\n仅公开数据。");
     expect(root).toContain("贵州茅台");
     expect(root).toContain("900001");
+    expect(root).toContain("<summary");
     expect(root).toContain("不是真实公司");
     expect(root).toContain("border-dashed");
     expect(root).not.toContain("虚构简称");

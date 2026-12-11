@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AskForm } from "@/components/AskForm";
 import { CoveragePanel } from "@/components/CoveragePanel";
 import { VerdictList } from "@/components/VerdictList";
-import { Button } from "@/components/ui";
+import { Button, Chip } from "@/components/ui";
 import {
   getCoverage,
   verify,
@@ -161,6 +161,16 @@ export function CheckView() {
 function Report({ result }: { result: VerifyResponse }) {
   const { report } = result;
   const page = useRef<HTMLPreElement>(null);
+  const article = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // A keyboard submission leaves focus in the form, potentially a screen
+    // above the new report on phones. Do not pull focus back from navigation.
+    const active = document.activeElement;
+    if (active === document.body || active?.closest("form")) {
+      article.current?.focus({ preventScroll: true });
+      article.current?.scrollIntoView({ block: "start" });
+    }
+  }, []);
   const [copyState, setCopyState] = useState<"idle" | "copying" | "done" | "manual">("idle");
 
   async function copy() {
@@ -178,8 +188,10 @@ function Report({ result }: { result: VerifyResponse }) {
 
   return (
     <article
+      ref={article}
       aria-label="核查报告"
-      className="min-w-0 overflow-hidden rounded-[10px] border border-border bg-surface shadow-[var(--shadow-panel)]"
+      tabIndex={-1}
+      className="min-w-0 scroll-mt-16 overflow-hidden focus-visible:outline-2 focus-visible:outline-accent rounded-[10px] border border-border bg-surface shadow-[var(--shadow-panel)]"
     >
       {/* Always surface the server's interpretation before any verdicts. */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
@@ -188,6 +200,9 @@ function Report({ result }: { result: VerifyResponse }) {
           <span className="text-base font-semibold text-fg">
             {report.read_as === "QUESTION" ? "一个提问" : "待核声明"}
           </span>
+          {report.answer?.evidence.data_source?.startsWith("fixture:") && (
+            <Chip tone="warn" className="border-dashed">合成样例 · 不是真实公司</Chip>
+          )}
           {report.read_as === "STATEMENT" && (
             <span className="font-mono text-xs text-fg-2 tabular-nums">
               拆出 {report.claims.length} 条

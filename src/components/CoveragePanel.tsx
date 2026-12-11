@@ -79,13 +79,19 @@ export function CoveragePanel({ coverage, error, onPick, onRetry }: Props) {
           />
         ) : null}
         {synthetic.length > 0 ? (
-          <Group
-            label="合成夹具"
-            hint="虚构公司与虚构数值，用来演示行为"
-            tone="synthetic"
-            companies={synthetic}
-            onPick={onPick}
-          />
+          <details className="mt-3">
+            <summary className="w-fit cursor-pointer rounded-md py-1.5 text-[13px] font-medium text-fg focus-visible:outline-2 focus-visible:outline-accent">
+              合成样例
+              <Chip tone="warn" className="ml-2 border-dashed">不是真实公司</Chip>
+            </summary>
+            <Group
+              label="合成夹具"
+              hint="虚构公司与数值，仅供演示"
+              tone="synthetic"
+              companies={synthetic}
+              onPick={onPick}
+            />
+          </details>
         ) : null}
 
         <p className="mt-3 border-t border-border pt-3 text-xs leading-relaxed text-fg-2">
@@ -127,11 +133,6 @@ function Group({
           {label}
         </span>
         <span className="text-xs text-fg-2">{hint}</span>
-        {tone === "synthetic" ? (
-          <Chip tone="warn" className="ml-auto">
-            不是真实公司
-          </Chip>
-        ) : null}
       </div>
 
       {/*
