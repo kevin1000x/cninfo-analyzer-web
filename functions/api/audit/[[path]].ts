@@ -45,100 +45,120 @@ interface PagesContext {
   params: { path: string[] };
 }
 
-const HOP_BY_HOP = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailers",
-  "transfer-encoding",
-  "upgrade",
+// Match service.api's wire limits. JSON escaping can cost six bytes per
+// character. The service still checks the decoded question / text itself.
+const routes = new Map([
+  ["coverage", { method: "GET", limit: 0 }],
+  ["answer", { method: "POST", limit: 6 * 2000 + 128 }],
+  ["verify", { method: "POST", limit: 6 * 8000 + 128 }],
 ]);
 
-// Only what the service actually exposes. An allowlist rather than a
-// pass-through: this proxy carries a bearer token, so anything it forwards is
-// forwarded *as an authenticated caller*. A catch-all would hand that
-// authority to any path someone can put in a URL.
-const ALLOWED = new Set(["coverage", "answer", "verify"]);
+function isJson(headers: Headers) {
+  return headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() === "application/json";
+}
+
+// Workers derives Content-Length from fixed-size bytes. Forwarding a stream
+// can send chunked data, which the Python HTTP handler cannot read.
+async function readPost(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer> | Response> {
+  if (!isJson(request.headers)) return json(415, { detail: "只接收 JSON 请求。" });
+  const declared = request.headers.get("Content-Length");
+  const tooLarge = () => json(413, { detail: `请求体超过 ${limit} 字节。` });
+  if (declared !== null) {
+    if (!/^\d+$/.test(declared)) return json(400, { detail: "请求体长度无效。" });
+    if (Number(declared) > limit) return tooLarge();
+  }
+  if (!request.body) return json(400, { detail: "请求体不能为空。" });
+  if (request.body.locked || request.bodyUsed) {
+    return json(400, { detail: "无法读取完整请求体。" });
+  }
+
+  const bytes = new Uint8Array(limit);
+  let length = 0;
+  const reader = request.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > limit) {
+        void reader.cancel().catch(() => {});
+        return tooLarge();
+      }
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+  } catch {
+    return json(400, { detail: "读取请求体失败。" });
+  } finally {
+    reader.releaseLock();
+  }
+  if (!length || (declared !== null && length !== Number(declared))) {
+    return json(400, { detail: "请求体为空或长度不符。" });
+  }
+  // Preserve UTF-8 and duplicate keys for the service's strict JSON parser.
+  return bytes.subarray(0, length);
+}
 
 export const onRequest = async (ctx: PagesContext): Promise<Response> => {
   const { request, env, params } = ctx;
 
   if (!env.AUDIT_API_BASE || !env.AUDIT_API_TOKEN) {
-    return json(500, {
-      detail: "proxy misconfigured: AUDIT_API_BASE / AUDIT_API_TOKEN missing",
-    });
+    return json(500, { detail: "核查服务配置不完整。" });
   }
 
   const segments = params.path ?? [];
-  if (segments.length !== 1 || !ALLOWED.has(segments[0])) {
+  const route = segments.length === 1 ? routes.get(segments[0]) : undefined;
+  if (!route) {
     return json(404, {
       detail: "只有 GET /coverage、POST /verify 与 POST /answer",
     });
   }
-  if (request.method !== "GET" && request.method !== "POST") {
-    return json(405, { detail: "只接受 GET 与 POST" });
+  if (request.method !== route.method) {
+    const response = json(405, { detail: `只接受 ${route.method} 请求。` });
+    response.headers.set("Allow", route.method);
+    return response;
   }
 
-  const url = new URL(request.url);
-  const upstreamUrl = `${env.AUDIT_API_BASE.replace(/\/$/, "")}/${segments[0]}${url.search}`;
+  const body = route.method === "POST" ? await readPost(request, route.limit) : undefined;
+  if (body instanceof Response) return body;
 
-  const fwdHeaders = new Headers();
-  for (const [k, v] of request.headers.entries()) {
-    const key = k.toLowerCase();
-    if (HOP_BY_HOP.has(key)) continue;
-    // Strip anything a caller might use to impersonate the proxy's own auth.
-    if (key === "host" || key === "cookie") continue;
-    if (key === "authorization" || key === "x-finaudit-token") continue;
-    fwdHeaders.set(k, v);
-  }
-  // Our own token always goes on our own header.
-  fwdHeaders.set("X-Finaudit-Token", env.AUDIT_API_TOKEN);
-  // `Authorization` belongs to the platform gate when there is one; otherwise
-  // it carries our token too, for a host that only understands bearer auth.
-  fwdHeaders.set(
-    "Authorization",
-    `Bearer ${env.AUDIT_PLATFORM_TOKEN || env.AUDIT_API_TOKEN}`,
-  );
-
-  let upstream: Response;
+  const upstreamUrl = `${env.AUDIT_API_BASE.replace(/\/$/, "")}/${segments[0]}${new URL(request.url).search}`;
   try {
-    upstream = await fetch(upstreamUrl, {
+    // Deliberately omit client credentials, cookies and transport headers.
+    const headers = new Headers({
+      "Accept": "application/json",
+      "X-Finaudit-Token": env.AUDIT_API_TOKEN,
+      "Authorization": `Bearer ${env.AUDIT_PLATFORM_TOKEN || env.AUDIT_API_TOKEN}`,
+    });
+    if (body) headers.set("Content-Type", "application/json");
+    const upstream = await fetch(upstreamUrl, {
       method: request.method,
-      headers: fwdHeaders,
-      body: request.method === "GET" ? undefined : request.body,
-      // @ts-expect-error — Cloudflare Workers fetch supports this option.
-      duplex: "half",
+      headers,
+      body,
+      redirect: "manual",
     });
-  } catch (err) {
-    // The upstream being unreachable is a transport failure, and it must not
-    // be dressed up as an answer. The page distinguishes "couldn't reach the
-    // service" from "the service declined to answer"; that distinction only
-    // survives if this layer keeps it too.
-    return json(502, {
-      detail: `连不上问答服务：${err instanceof Error ? err.message : String(err)}`,
-    });
+    if (upstream.status >= 500) {
+      return json(upstream.status, { detail: "核查服务暂时不可用。" });
+    }
+    if ((upstream.status >= 300 && upstream.status < 400) || !isJson(upstream.headers)) {
+      return json(502, { detail: "核查服务未返回有效的 JSON 响应。" });
+    }
+    const data = await upstream.json();
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return json(502, { detail: "核查服务未返回有效的 JSON 响应。" });
+    }
+    return json(upstream.status, data);
+  } catch {
+    return json(502, { detail: "未能取得核查服务的有效响应。" });
   }
-
-  const respHeaders = new Headers();
-  const ct = upstream.headers.get("content-type");
-  respHeaders.set("Content-Type", ct ?? "application/json; charset=utf-8");
-  // Answers are computed per request from versioned definitions; a cached one
-  // could show a figure produced by a definition version the page no longer
-  // names. Cheap to recompute, expensive to be wrong about.
-  respHeaders.set("Cache-Control", "no-store");
-
-  return new Response(upstream.body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers: respHeaders,
-  });
 };
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
   });
 }
