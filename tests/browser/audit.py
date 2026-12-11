@@ -42,6 +42,23 @@ def local_service(command, cwd, port):
             process.terminate()
 
 
+def assert_contrast(locator, pseudo=None):
+    """Check small text against the actual input or claim row background."""
+    ratio = locator.evaluate(r"""(el, pseudo) => {
+        const luminance = rgb => {
+            const [r, g, b] = rgb.match(/\d+/g).map(n => {
+                const v = Number(n) / 255;
+                return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+            });
+            return .2126 * r + .7152 * g + .0722 * b;
+        };
+        const fg = luminance(getComputedStyle(el, pseudo).color);
+        const bg = luminance(getComputedStyle(el.closest('textarea,li')).backgroundColor);
+        return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
+    }""", pseudo)
+    assert ratio >= 4.5, (locator, ratio)
+
+
 def check(browser, width, theme):
     context = browser.new_context(
         viewport={"width": width, "height": 880}, color_scheme=theme, reduced_motion="reduce",
@@ -68,6 +85,7 @@ def check(browser, width, theme):
 
     edit.wait_for()
     page.evaluate("document.fonts.ready")
+    assert_contrast(edit, "::placeholder")
     capture("input")
     page.locator('button[aria-label*="600309"]').first.click()
     assert "600309 2019" in edit.input_value() and "17.98" not in edit.input_value()
@@ -95,6 +113,7 @@ def check(browser, width, theme):
     filters = page.get_by_role("group", name="按判定筛选")
     filters.get_by_role("button", name="不一致").click()
     assert report.locator("li").count() == 1
+    assert_contrast(report.locator("li").get_by_text("3.", exact=True))
     report.locator("li[value='3'] summary").press("Enter")
     snippet = report.locator("li pre").text_content()
     assert snippet == result["evidence"][2] and "4.623892" in snippet
@@ -129,12 +148,17 @@ def check(browser, width, theme):
     report.wait_for()
     assert not report.locator("summary").count()
     assert full.text_content() == result["page"]
-    page.route(endpoint, lambda route: route.fulfill(json={"report": {}, "page": "invalid"}), times=1)
-    button("核一遍").click()
-    button("重新核查").wait_for()
-    assert not report.count()
-    button("重新核查").click()
-    report.wait_for()
+    # Preserve all other fields but pair a green verdict with a refused answer.
+    claims = legacy["report"]["claims"]
+    assert claims[0]["verdict"] == "CONSISTENT" and claims[3]["answer"]["refused"]
+    claims[0]["answer"] = claims[3]["answer"]
+    for invalid in (legacy, {"report": {}, "page": "invalid"}):
+        page.route(endpoint, lambda route: route.fulfill(json=invalid), times=1)
+        button("核一遍").click()
+        button("重新核查").wait_for()
+        assert not report.count()
+        button("重新核查").click()
+        report.wait_for()
 
     # An in-flight reply must never replace a new draft.
     pending = []

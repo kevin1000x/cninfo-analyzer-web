@@ -121,7 +121,7 @@ function ClaimRow({
         <span aria-hidden className="text-sm">
           {tone.mark}
         </span>
-        <span className="font-mono text-xs text-fg-3 tabular-nums">
+        <span className="font-mono text-xs text-fg-2 tabular-nums">
           {index}.
         </span>
         <span className="min-w-0 flex-1 basis-28 text-[13px] leading-relaxed font-medium text-fg text-pretty">

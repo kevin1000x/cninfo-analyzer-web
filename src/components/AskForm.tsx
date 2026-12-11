@@ -116,7 +116,7 @@ export function AskForm({
         aria-invalid={invalid}
         aria-describedby={`${id}-hint ${id}-count`}
         placeholder={placeholder}
-        className={`w-full resize-y scroll-mt-20 rounded-md border bg-surface-2 px-3 py-2.5 text-base leading-relaxed text-fg placeholder:text-fg-3 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none sm:text-sm ${
+        className={`w-full resize-y scroll-mt-20 rounded-md border bg-surface-2 px-3 py-2.5 text-base leading-relaxed text-fg placeholder:text-fg-2 focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none sm:text-sm ${
           invalid ? "border-red-500/60" : "border-border-strong"
         }`}
       />

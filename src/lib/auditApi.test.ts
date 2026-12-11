@@ -97,13 +97,18 @@ describe("verify", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  const hash = "ef".repeat(32);
+  const answer = {
+    refused: false, refusal: null, value: "0.1798",
+    evidence: { data_source: "annual-report:sample", execution_hash: hash },
+  };
   const report = {
     text: "600519 2023 年资产负债率 17.98%",
     read_as: "STATEMENT" as const,
     claims: [{
       text: "600519 2023 年资产负债率 17.98%", verdict: "CONSISTENT",
       verdict_meaning: "数值一致", reason: "一致", inherited: null,
-      answer: { refused: false, evidence: { data_source: "annual-report:sample" } },
+      answer,
     }],
     counts: {
       CONSISTENT: 1,
@@ -159,9 +164,10 @@ describe("verify", () => {
   });
 
   it("keeps evidence verbatim by original claim index, and supports older servers", async () => {
-    const page = "报告\n  证据 1\n";
-    stubFetch(200, { report, page, evidence: ["  证据 1\n"] });
-    expect((await verify("x")).evidence).toEqual(["  证据 1\n"]);
+    const snippet = `  证据 1 ${hash}\n`;
+    const page = "报告\n" + snippet;
+    stubFetch(200, { report, page, evidence: [snippet] });
+    expect((await verify("x")).evidence).toEqual([snippet]);
     stubFetch(200, { report, page });
     expect((await verify("x")).evidence).toBeUndefined();
   });
@@ -181,6 +187,9 @@ describe("verify", () => {
     { page: "报告", report: { ...report, read_as: "OTHER" } },
     { page: "报告", report: { ...report, counts: {} } },
     { page: "报告", report: { ...report, claims: [] } },
+    { page: "报告", report: { ...report, text: " " } },
+    { page: "报告", report: { ...report, claims: [{ ...report.claims[0], text: "  " }] } },
+    { page: "报告", report: { ...report, claims: [{ ...report.claims[0], reason: " " }] } },
     { page: "报告", report: { ...report, claims: [{ ...report.claims[0], verdict: "OTHER" }] } },
     { page: "报告", report: { ...report, claims: [{ ...report.claims[0], reason: {} }] } },
     { page: "报告", report: { ...report, claims: [{ ...report.claims[0], answer: null }] } },
@@ -191,15 +200,66 @@ describe("verify", () => {
   });
 
   it("does not mistake a summary mention for the original evidence of that claim", async () => {
-    const claim = { ...report.claims[0], answer: {
-      refused: false, evidence: { data_source: "annual-report:sample", execution_hash: "run-A" },
-    }};
-    const withHash = { ...report, claims: [claim] };
-    const page = "报告摘要\n依据 run-A";
-    stubFetch(200, { report: withHash, page, evidence: ["报告摘要"] });
+    const detail = `依据 ${hash}`;
+    const page = "报告摘要\n" + detail;
+    stubFetch(200, { report, page, evidence: ["报告摘要"] });
     expect((await verify("x")).evidence).toBeUndefined();
-    stubFetch(200, { report: withHash, page, evidence: ["依据 run-A"] });
-    expect((await verify("x")).evidence).toEqual(["依据 run-A"]);
+    stubFetch(200, { report, page, evidence: [detail] });
+    expect((await verify("x")).evidence).toEqual([detail]);
+  });
+
+  function single(verdict: keyof typeof report.counts, value: unknown) {
+    return {
+      ...report,
+      counts: { ...report.counts, CONSISTENT: 0, [verdict]: 1 },
+      claims: [{ ...report.claims[0], verdict, answer: value }],
+    };
+  }
+
+  const refused = { refused: true, value: null, refusal: { refused: true }, evidence: {} };
+
+  it.each(["CONSISTENT", "INCONSISTENT", "AMBIGUOUS_BASIS"] as const)(
+    "never shows %s for a refused answer",
+    async verdict => {
+      stubFetch(200, { report: single(verdict, refused), page: "拒答" });
+      await expect(verify("x")).rejects.toMatchObject({ status: 502 });
+      stubFetch(200, { report: single(verdict, answer), page: "报告" });
+      await expect(verify("x")).resolves.toHaveProperty("page", "报告");
+    },
+  );
+
+  it.each([
+    { evidence: true }, { evidence: [] }, { evidence: {} },
+    { evidence: { ...answer.evidence, data_source: "  " } },
+    { evidence: { ...answer.evidence, execution_hash: null } },
+    { evidence: { ...answer.evidence, execution_hash: "g".repeat(64) } },
+    { evidence: { ...answer.evidence, execution_hash: hash.slice(1) } },
+    { value: null }, { value: 0.1798 }, { value: "NaN" }, { value: "0.1798%" },
+    { refusal: { refused: true } },
+  ])("requires a computed value and its source and hash (%#)", async override => {
+    const invalid = single("CONSISTENT", { ...answer, ...override });
+    stubFetch(200, { report: invalid, page: "报告" });
+    await expect(verify("x")).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("keeps uncheckable and uncovered cases distinct from computed comparisons", async () => {
+    for (const item of [refused, null, { ...answer, value: "-1.234E-27" }]) {
+      stubFetch(200, { report: single("NOT_COVERED", item), page: "核不了" });
+      await expect(verify("x")).resolves.toHaveProperty("page", "核不了");
+    }
+    stubFetch(200, { report: single("NOT_CHECKABLE", answer), page: "报告" });
+    await expect(verify("x")).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("accepts a refused question but rejects a computed result without provenance", async () => {
+    const question = {
+      ...report, read_as: "QUESTION", answer: refused, claims: [],
+      counts: { ...report.counts, CONSISTENT: 0 },
+    };
+    stubFetch(200, { report: question, page: "不在范围内" });
+    await expect(verify("x")).resolves.toHaveProperty("page", "不在范围内");
+    stubFetch(200, { report: { ...question, answer: { ...answer, evidence: {} } }, page: "报告" });
+    await expect(verify("x")).rejects.toMatchObject({ status: 502 });
   });
 
   it("requires a recognised source and notice before showing coverage", async () => {
@@ -210,5 +270,52 @@ describe("verify", () => {
     const coverage = { rows: [row({})], notice: "示例", counts: { total: 1, real: 0, synthetic: 1 } };
     stubFetch(200, coverage);
     await expect(getCoverage()).resolves.toEqual(coverage);
+  });
+});
+
+describe("audit request deadline", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // Simulate fetch's native signal handling both before and after headers arrive.
+  function stall(stage: "headers" | "body") {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", async (_url: string, { signal }: RequestInit) => {
+      if (!signal) throw new Error("missing cancellation signal");
+      if (stage === "headers") {
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+        },
+      }));
+    });
+  }
+
+  it.each(["headers", "body"] as const)("stops stalled %s without aborting the form", async stage => {
+    stall(stage);
+    const form = new AbortController();
+    const expected = [getCoverage(form.signal), verify("测试", form.signal)].map(request =>
+      expect(request).rejects.toMatchObject({ status: 504, message: expect.stringContaining("超时") }),
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all(expected);
+    expect(form.signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("preserves intentional cancellation and clears its timer", async () => {
+    stall("body");
+    const form = new AbortController();
+    const pending = verify("测试", form.signal);
+    await vi.advanceTimersByTimeAsync(1);
+    form.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -155,6 +155,32 @@ export class AuditApiError extends Error {
   }
 }
 
+// Include the response body in the deadline. A cold service may need time to
+// start, but a stalled response must leave the form available for a retry.
+async function requestJson<T>(path: string, init: RequestInit): Promise<T> {
+  const { signal } = init;
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const resp = await fetch(BASE + path, { ...init, signal: controller.signal });
+    return await asJson<T>(resp);
+  } catch (error) {
+    // Editing or leaving the view is a silent cancellation. A timeout keeps
+    // the caller's signal live so its retry controls still render.
+    signal?.throwIfAborted();
+    if (controller.signal.aborted) {
+      throw new AuditApiError(504, "核查服务响应超时，请重试。");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 async function asJson<T>(resp: Response): Promise<T> {
   if (!resp.ok) {
     const text = await resp.text().catch(() => "");
@@ -171,7 +197,7 @@ async function asJson<T>(resp: Response): Promise<T> {
 }
 
 export async function getCoverage(signal?: AbortSignal): Promise<Coverage> {
-  const data = await asJson<Coverage>(await fetch(`${BASE}/coverage`, { signal }));
+  const data = await requestJson<Coverage>("/coverage", { signal });
   if (
     typeof data?.notice !== "string" || !data.notice.trim() ||
     !Array.isArray(data.rows) ||
@@ -190,7 +216,7 @@ export async function ask(
   question: string,
   signal?: AbortSignal,
 ): Promise<AnswerResponse> {
-  const resp = await fetch(`${BASE}/answer`, {
+  return requestJson<AnswerResponse>("/answer", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     // Only a question string goes over this wire. There is deliberately no
@@ -200,7 +226,6 @@ export async function ask(
     body: JSON.stringify({ question }),
     signal,
   });
-  return asJson<AnswerResponse>(resp);
 }
 
 const verdicts: Record<Verdict, number> = {
@@ -211,10 +236,18 @@ const verdicts: Record<Verdict, number> = {
   NOT_CHECKABLE: 0,
 };
 
-function hasSource(answer: Answer) {
-  const source = answer?.evidence?.data_source;
-  return typeof answer?.refused === "boolean" && !!answer.evidence &&
-    (source == null || typeof source === "string");
+function validAnswer(answer: Answer) {
+  const evidence = answer?.evidence;
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) return false;
+  const { data_source: source, execution_hash: hash } = evidence;
+  if (source != null && typeof source !== "string") return false;
+  if (answer.refused === true) return answer.value === null && answer.refusal?.refused === true;
+  // Values are serialised Python Decimals. Converting through Number here
+  // would lose precision and accept non-decimal formats.
+  return answer.refused === false && answer.refusal === null &&
+    typeof answer.value === "string" && /^-?\d+(?:\.\d+)?(?:E[+-]?\d+)?$/.test(answer.value) &&
+    typeof source === "string" && source.trim().length > 0 &&
+    typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash);
 }
 
 // A malformed successful HTTP response should not turn into a blank report,
@@ -223,20 +256,26 @@ function validReport(data: VerifyResponse) {
   if (typeof data?.page !== "string" || !data.page.trim() ||
       (data.model_note != null && typeof data.model_note !== "string")) return false;
   const report = data.report;
-  if (!Array.isArray(report?.claims) || !report.counts) return false;
+  if (typeof report?.text !== "string" || !report.text.trim() ||
+      !Array.isArray(report.claims) || !report.counts) return false;
   if (report.read_as === "QUESTION") {
-    if (report.claims.length || !report.answer || !hasSource(report.answer)) return false;
+    if (report.claims.length || !report.answer || !validAnswer(report.answer)) return false;
   } else if (report.read_as !== "STATEMENT" || !report.claims.length || report.answer !== null) {
     return false;
   }
   const counts = { ...verdicts };
   for (const c of report.claims) {
-    if (typeof c?.text !== "string" || typeof c.reason !== "string" ||
+    if (typeof c?.text !== "string" || !c.text.trim() ||
+        typeof c.reason !== "string" || !c.reason.trim() ||
         (c.inherited !== null && typeof c.inherited !== "string") ||
         typeof c.verdict !== "string" || !Object.hasOwn(counts, c.verdict)) return false;
     if (c.answer === null) {
       if (c.verdict !== "NOT_CHECKABLE" && c.verdict !== "NOT_COVERED") return false;
-    } else if (!hasSource(c.answer)) return false;
+    } else {
+      if (c.verdict === "NOT_CHECKABLE" || !validAnswer(c.answer)) return false;
+      // A refusal can explain an uncovered claim, never a numerical verdict.
+      if (c.verdict !== "NOT_COVERED" && c.answer.refused) return false;
+    }
     counts[c.verdict]++;
   }
   return (Object.keys(counts) as Verdict[]).every(v => report.counts[v] === counts[v]);
@@ -273,7 +312,7 @@ export async function verify(
   text: string,
   signal?: AbortSignal,
 ): Promise<VerifyResponse> {
-  const resp = await fetch(`${BASE}/verify`, {
+  const data = await requestJson<VerifyResponse>("/verify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     // One string. No file upload, no CSV, no pasted spreadsheet.
@@ -283,7 +322,6 @@ export async function verify(
     body: JSON.stringify({ text }),
     signal,
   });
-  const data = await asJson<VerifyResponse>(resp);
   if (!validReport(data)) {
     throw new AuditApiError(502, "核查报告不完整，请重试。");
   }
