@@ -73,6 +73,7 @@ def check(browser, width, theme):
     edit = page.locator("textarea")
     report = page.get_by_role("article", name="核查报告")
     full = page.get_by_label("完整核查报告原文")
+    fingerprints = report.locator("summary").filter(has_text="核对年报 PDF 指纹")
 
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
@@ -92,12 +93,14 @@ def check(browser, width, theme):
     edit.press("Control+Enter")
     report.wait_for()
     assert "0.5464" in full.text_content()
+    expect(fingerprints).to_be_visible()
 
     page.locator("section summary").filter(has_text="合成样例").first.click()
     page.locator('button[aria-label*="900001"]').first.click()
     edit.press("Control+Enter")
     report.wait_for()
     assert "合成样例" in report.locator("header").inner_text()
+    expect(fingerprints).not_to_be_attached()
 
     button("五态示例").click()
     expect(report).not_to_be_attached()
@@ -107,8 +110,29 @@ def check(browser, width, theme):
     report.wait_for()
     assert result["page"] == full.text_content()
     assert report.locator("li").count() == 5
-    assert report.locator("summary").count() == 4
+    assert report.locator("li summary").count() == 4
     capture("report")
+
+    # The same PDF appears on several claims. Compare once, entirely locally.
+    source = result["report"]["claims"][0]["answer"]["evidence"]
+    digest = source["source_pdf_sha256"]
+    local = report.locator("input")
+    expect(local).to_have_count(1)
+    expect(local).to_be_hidden()
+    fingerprints.press("Enter")
+    expect(local).to_have_accessible_name("600519 · 2023 年度报告 PDF 的 SHA-256")
+    local.fill(digest.upper())
+    match = report.get_by_text("文件指纹相同", exact=True)
+    expect(match).to_be_visible()
+    capture("fingerprint")
+    local.fill(digest + "0")
+    expect(local).to_have_attribute("aria-invalid", "true")
+    expect(match).not_to_be_attached()
+    local.fill(source["extraction_sha256"])
+    expect(report.get_by_text("文件指纹不同", exact=False)).to_be_visible()
+    expect(match).not_to_be_attached()
+    assert full.text_content() == result["page"] and len(posts) == 3
+    fingerprints.press("Enter")
 
     filters = page.get_by_role("group", name="按判定筛选")
     filters.get_by_role("button", name="不一致").click()
@@ -131,6 +155,8 @@ def check(browser, width, theme):
     button("核一遍").click()
     report.wait_for()
     assert report.locator("li").count() == 2
+    expect(local).to_have_value("")
+    expect(local).to_be_hidden()
     capture("margin")
     if folder := os.environ.get("AUDIT_SCREENSHOTS"):
         filters.locator("..").screenshot(path=Path(folder) / f"{width}-margin-claims.png")

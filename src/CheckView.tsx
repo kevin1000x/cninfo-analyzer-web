@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AskForm } from "@/components/AskForm";
 import { CoveragePanel } from "@/components/CoveragePanel";
+import { PdfDigestCheck } from "@/components/PdfDigestCheck";
 import { VerdictList } from "@/components/VerdictList";
 import { Button, Chip } from "@/components/ui";
 import {
@@ -234,6 +235,7 @@ function Report({ result }: { result: VerifyResponse }) {
 
       <div className="px-4 py-3.5">
         <h3 className="text-sm font-medium text-fg">核查报告与证据链</h3>
+        <PdfDigestCheck result={result} />
         {/* Service-authored text. Preserve the original indentation and every digit. */}
         <pre
           ref={page}

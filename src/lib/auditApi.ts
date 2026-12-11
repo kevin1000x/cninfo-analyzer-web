@@ -72,6 +72,8 @@ export interface Answer {
   deferred_flags: string[];
   evidence: {
     data_source?: string | null;
+    source_pdf_sha256?: string | null;
+    extraction_sha256?: string | null;
     metric_definition_version?: number | null;
     execution_hash?: string | null;
   };
