@@ -42,6 +42,22 @@ def local_service(command, cwd, port):
             process.terminate()
 
 
+@contextmanager
+def deny_copy_on_exit(page):
+    """Hold a clipboard write until the caller has finished interacting."""
+    deny = page.evaluate_handle("""() => {
+        let rejectWrite;
+        navigator.clipboard.writeText = () => new Promise((_, reject) => { rejectWrite = reject; });
+        return () => rejectWrite(new DOMException("Permission denied", "NotAllowedError"));
+    }""")
+    try:
+        yield
+        deny.evaluate("reject => reject()")
+    finally:
+        page.evaluate("delete navigator.clipboard.writeText")
+        deny.dispose()
+
+
 def assert_contrast(locator, pseudo=None):
     """Check small text against the actual input or claim row background."""
     ratio = locator.evaluate(r"""(el, pseudo) => {
@@ -138,14 +154,55 @@ def check(browser, width, theme):
     filters.get_by_role("button", name="不一致").click()
     assert report.locator("li").count() == 1
     assert_contrast(report.locator("li").get_by_text("3.", exact=True))
-    report.locator("li[value='3'] summary").press("Enter")
-    snippet = report.locator("li pre").text_content()
+    summary = report.locator("li[value='3'] summary")
+    evidence = report.locator("li pre")
+    copy_claim = button("复制第 3 条证据")
+    expect(copy_claim).to_be_hidden()
+    summary.press("Enter")
+    snippet = evidence.text_content()
     assert snippet == result["evidence"][2] and "4.623892" in snippet
     capture("evidence")
+    copy_claim.press("Enter")
+    page.wait_for_function("async text => (await navigator.clipboard.readText()) === text", arg=snippet)
+
+    # A late rejection must not move focus or select hidden evidence.
+    with deny_copy_on_exit(page):
+        copy_claim.click()
+        summary.press("Enter")
+        expect(evidence).to_be_hidden()
+    expect(summary).to_be_focused()
+    assert page.evaluate("window.getSelection().isCollapsed")
+
+    summary.press("Enter")
+    manual = report.get_by_text("无法自动复制，请手动复制选中的原文。", exact=True)
+    with deny_copy_on_exit(page):
+        copy_claim.click()
+    expect(evidence).to_be_focused()
+    assert page.evaluate("window.getSelection().getRangeAt(0).toString()") == snippet
+    expect(manual).to_be_visible()
+    page.evaluate("window.getSelection().collapseToStart()")
+    expect(manual).not_to_be_attached(timeout=1000)
+
+    # Moving to a second copy target must retire the first manual-copy hint.
+    with deny_copy_on_exit(page):
+        copy_claim.click()
+    expect(evidence).to_be_focused()
+    expect(manual).to_be_visible()
+    with deny_copy_on_exit(page):
+        button("复制完整报告").click()
+    expect(full).to_be_focused()
+    assert page.evaluate("window.getSelection().getRangeAt(0).toString()") == result["page"]
+    expect(manual).to_have_count(1, timeout=1000)
+    expect(report.locator("header").get_by_text("无法自动复制", exact=False)).to_be_visible()
+
     button("复制完整报告").click()
     page.wait_for_function("""async () => (await navigator.clipboard.readText()) ===
         document.querySelector('pre[aria-label=完整核查报告原文]').textContent""")
-    button("清空").click()
+    assert len(posts) == 3 and full.text_content() == result["page"]
+    with deny_copy_on_exit(page):
+        copy_claim.click()
+        button("清空").click()
+    expect(edit).to_be_focused()
     assert not edit.input_value() and not report.count()
 
     edit.fill("财" * 3000)
@@ -206,6 +263,7 @@ def check(browser, width, theme):
     button("核一遍").click()
     report.wait_for()
     assert not report.locator("summary").count()
+    expect(copy_claim).not_to_be_attached()
     assert full.text_content() == result["page"]
     # Preserve all other fields but pair a green verdict with a refused answer.
     claims = legacy["report"]["claims"]

@@ -63,6 +63,18 @@ describe("VerdictList", () => {
     expect(rows[3]).not.toContain("条目二");
   });
 
+  it("offers a keyboard copy button inside each available evidence disclosure", () => {
+    const snippet = "  引文\n      " + "长".repeat(1500) + "  ";
+    const rows = render([null, "第二条证据", snippet]).split("<li ");
+    expect(rows[1]).not.toContain("复制");
+    for (const i of [2, 3]) {
+      expect(rows[i]).toMatch(new RegExp(
+        `<details[^>]*>.*</summary>.*<button[^>]*type="button"[^>]*>复制第 ${i} 条证据</button>.*</details>`, "s",
+      ));
+    }
+    expect(rows[3]).toContain(`>${snippet}</pre>`);
+  });
+
   it("does not promise a full-report evidence page for a claim past the cap", () => {
     const pastCap = { ...report, claims: [claim("NOT_COVERED")] };
     const html = renderToStaticMarkup(<VerdictList report={pastCap} evidence={[null]} />);
@@ -81,6 +93,7 @@ describe("VerdictList", () => {
       const html = render(evidence);
       expect(html).not.toContain("错位");
       expect(html).not.toContain("<details");
+      expect(html).not.toContain("复制");
       expect(html.match(/完整报告/g)).toHaveLength(2);
     }
   });

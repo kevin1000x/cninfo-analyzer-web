@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { CopyTextButton } from "@/components/CopyTextButton";
 import { Button, Chip } from "@/components/ui";
 import type { Claim, Verdict, VerifyReport } from "@/lib/auditApi";
 
@@ -110,6 +111,7 @@ function ClaimRow({
   claim: Claim;
   evidence?: string | null;
 }) {
+  const original = useRef<HTMLPreElement>(null);
   const tone = TONE[claim.verdict];
   const synthetic = claim.answer?.evidence?.data_source?.startsWith("fixture:");
   return (
@@ -152,7 +154,9 @@ function ClaimRow({
             <span className="hidden group-open:inline">收起证据</span>
             <span className="sr-only"> · 第 {index} 条</span>
           </summary>
+          <CopyTextButton label={`复制第 ${index} 条证据`} text={evidence} original={original} />
           <pre
+            ref={original}
             tabIndex={0}
             role="region"
             aria-label={`第 ${index} 条证据原文`}

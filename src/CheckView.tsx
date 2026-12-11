@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AskForm } from "@/components/AskForm";
+import { CopyTextButton } from "@/components/CopyTextButton";
 import { CoveragePanel } from "@/components/CoveragePanel";
 import { PdfDigestCheck } from "@/components/PdfDigestCheck";
 import { VerdictList } from "@/components/VerdictList";
@@ -157,8 +158,6 @@ export function CheckView() {
   );
 }
 
-// Keep clipboard feedback scoped to this report. If the user has already
-// edited the input, a delayed clipboard rejection must not select a new report.
 function Report({ result }: { result: VerifyResponse }) {
   const { report } = result;
   const page = useRef<HTMLPreElement>(null);
@@ -172,20 +171,6 @@ function Report({ result }: { result: VerifyResponse }) {
       article.current?.scrollIntoView({ block: "start" });
     }
   }, []);
-  const [copyState, setCopyState] = useState<"idle" | "copying" | "done" | "manual">("idle");
-
-  async function copy() {
-    setCopyState("copying");
-    try {
-      await navigator.clipboard.writeText(result.page);
-      if (page.current) setCopyState("done");
-    } catch {
-      if (!page.current) return;
-      page.current.focus();
-      window.getSelection()?.selectAllChildren(page.current);
-      setCopyState("manual");
-    }
-  }
 
   return (
     <article
@@ -210,15 +195,7 @@ function Report({ result }: { result: VerifyResponse }) {
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span role="status" className="text-xs text-fg-2">
-            {copyState === "manual" && "无法自动复制，请手动复制选中的报告。"}
-            {copyState === "done" && "已复制"}
-          </span>
-          <Button type="button" size="sm" className="h-9" onClick={copy} disabled={copyState === "copying"}>
-            复制完整报告
-          </Button>
-        </div>
+        <CopyTextButton label="复制完整报告" text={result.page} original={page} />
       </header>
 
       {result.model_note && (
