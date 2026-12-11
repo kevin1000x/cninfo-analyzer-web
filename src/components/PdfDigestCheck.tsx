@@ -1,6 +1,13 @@
 import { useId, useState } from "react";
 import type { VerifyResponse } from "@/lib/auditApi";
-import { compareDigest, reportPdfs } from "@/lib/pdfDigest";
+import { compareDigest, reportPdfs, type ReportPdf } from "@/lib/pdfDigest";
+
+const pdfLink = {
+  target: "_blank",
+  rel: "noopener noreferrer",
+  referrerPolicy: "no-referrer",
+  className: "inline-flex min-h-10 items-center rounded-md border border-border-strong px-2.5 font-medium whitespace-nowrap text-accent tabular-nums hover:bg-accent-soft hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:bg-accent-soft sm:min-h-8",
+} as const;
 
 export function PdfDigestCheck({ result }: { result: VerifyResponse }) {
   const files = reportPdfs(result);
@@ -8,7 +15,7 @@ export function PdfDigestCheck({ result }: { result: VerifyResponse }) {
   return (
     <details className="mt-1 text-xs leading-relaxed text-fg-2">
       <summary className="w-fit cursor-pointer rounded-md py-1.5 font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-        核对年报 PDF 指纹
+        核对年报 PDF 指纹{files.some(file => file.original) && " · 查看原件"}
       </summary>
       <p>
         从巨潮资讯网下载对应年报，运行 <code>sha256sum 年报.pdf</code>，
@@ -19,13 +26,28 @@ export function PdfDigestCheck({ result }: { result: VerifyResponse }) {
   );
 }
 
-function DigestField({ label, digest }: { label: string; digest: string }) {
+function DigestField({ label, digest, original }: ReportPdf) {
   const [input, setInput] = useState("");
   const status = compareDigest(input, digest);
   const feedbackId = useId();
   return (
     <div className="mt-2 rounded-md border border-border-strong p-3">
       <p className="font-medium text-fg tabular-nums">{label} 年度报告 PDF</p>
+      {original && (
+        <div role="group" aria-label={`${label} 年报原件与证据页`} className="my-2">
+          <div className="flex flex-wrap gap-1.5">
+            <a {...pdfLink} href={original.url}>
+              在巨潮查看原件<span aria-hidden="true" className="ml-1">↗</span>
+            </a>
+            {Array.from(original.pages).sort((a, b) => a - b).map(n => (
+              <a {...pdfLink} key={n} href={`${original.url}#page=${n}`}>第 {n} 页</a>
+            ))}
+          </div>
+          <p className="mt-1">
+            在新标签页打开。{original.pages.size > 0 && "部分阅读器无法自动跳页，请按证据页码查找。"}
+          </p>
+        </div>
+      )}
       <code className="mt-1 block break-all">{digest}</code>
       <input
         type="text"

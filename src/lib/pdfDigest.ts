@@ -1,5 +1,43 @@
 import type { Answer, VerifyResponse } from "./auditApi";
 
+// Only these exact public files have known URLs and page bounds. Never derive a
+// destination from response text, source metadata or user input.
+const PUBLIC_PDFS = [
+  {
+    entity: "600519", period: 2023, pageCount: 143,
+    digest: "2125ff97a452ea79b0d784e2432f7d224b6aecc330b644b593477d69e22f4ed1",
+    url: "https://static.cninfo.com.cn/finalpage/2024-04-03/1219506510.PDF",
+  },
+  {
+    entity: "600309", period: 2019, pageCount: 213,
+    digest: "87411c60fd8471d7b9cdfe4a0f127c660622634e34905d21ad5e1c539a682d12",
+    url: "https://static.cninfo.com.cn/finalpage/2020-03-31/1207432775.PDF",
+  },
+];
+
+type Original = { url: string; pageCount: number; pages: Set<number> };
+export type ReportPdf = { label: string; digest: string; original?: Original };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function addPages(answer: Answer, snippet: string, { pages, pageCount }: Original) {
+  function addFields(fields: unknown) {
+    if (!isRecord(fields)) return;
+    for (const field of Object.values(fields)) {
+      if (!isRecord(field)) continue;
+      const n = field.page;
+      if (typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= pageCount &&
+          // Only the dedicated source lines have this indentation. An echoed
+          // question may mention a page number without providing evidence.
+          snippet.includes(`\n        年报第 ${n} 页`)) pages.add(n);
+    }
+  }
+  addFields(answer.provenance);
+  if (isRecord(answer.flag_inputs)) Object.values(answer.flag_inputs).forEach(addFields);
+}
+
 function isDigest(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
 }
@@ -19,7 +57,7 @@ export function compareDigest(input: string, expected: string) {
 // Use structured evidence only. Check the anchors against the original page
 // without splitting it or recovering missing fields from the rendered text.
 export function reportPdfs({ report, page, evidence }: VerifyResponse) {
-  const files = new Map<string, string | null>();
+  const files = new Map<string, ReportPdf | null>();
   function add(answer: Answer | null, snippet?: string | null) {
     if (!answer || typeof snippet !== "string" || !page.includes(snippet)) return;
     const { entity, period, evidence: ev } = answer;
@@ -39,13 +77,24 @@ export function reportPdfs({ report, page, evidence }: VerifyResponse) {
         digest === extraction.toLowerCase())) return;
 
     // Conflicting PDFs for the same company and year make that target ambiguous.
-    const previous = files.get(label);
-    if (previous === undefined) files.set(label, pdf);
-    else if (previous?.toLowerCase() !== digest) files.set(label, null);
+    let file = files.get(label);
+    if (file === null) return;
+    if (file && file.digest.toLowerCase() !== digest) {
+      files.set(label, null);
+      return;
+    }
+    if (!file) {
+      file = { label, digest: pdf };
+      const match = PUBLIC_PDFS.find(entry =>
+        entry.entity === entity && entry.period === period && entry.digest === digest);
+      if (match) file.original = { url: match.url, pageCount: match.pageCount, pages: new Set() };
+      files.set(label, file);
+    }
+    if (file.original) addPages(answer, snippet, file.original);
   }
   if (report.read_as === "QUESTION") add(report.answer, page);
   else if (Array.isArray(evidence) && evidence.length === report.claims.length) {
     report.claims.forEach((claim, i) => add(claim.answer, evidence[i]));
   }
-  return Array.from(files).flatMap(([label, digest]) => digest ? [{ label, digest }] : []);
+  return Array.from(files.values()).filter(file => file !== null);
 }

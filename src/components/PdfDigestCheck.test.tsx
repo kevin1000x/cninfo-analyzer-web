@@ -53,6 +53,118 @@ function render(result: VerifyResponse) {
   return renderToStaticMarkup(<PdfDigestCheck result={result} />);
 }
 
+const moutai = "2125ff97a452ea79b0d784e2432f7d224b6aecc330b644b593477d69e22f4ed1";
+const wanhua = "87411c60fd8471d7b9cdfe4a0f127c660622634e34905d21ad5e1c539a682d12";
+const moutaiUrl = "https://static.cninfo.com.cn/finalpage/2024-04-03/1219506510.PDF";
+const wanhuaUrl = "https://static.cninfo.com.cn/finalpage/2020-03-31/1207432775.PDF";
+
+function hrefs(html: string) {
+  return Array.from(html.matchAll(/href="([^"]+)"/g), match => match[1]);
+}
+
+describe("CNINFO originals", () => {
+  it("links only fixed originals in new tabs without sending a referrer", () => {
+    const a = {
+      ...answer("600309", 2019, wanhua),
+      url: "https://example.org/untrusted",
+      provenance: { assets: { page: 72, url: "https://example.org/override" } },
+      flag_inputs: { restated: { current: { page: 6 }, previous: { page: 72 } } },
+    };
+    const q = question(a);
+    q.page += "\n        年报第 72 页\n        年报第 6 页";
+    const html = render(q);
+    expect(hrefs(html)).toEqual([wanhuaUrl, wanhuaUrl + "#page=6", wanhuaUrl + "#page=72"]);
+    expect(html).toContain("在巨潮查看原件");
+    expect(html).toContain("跳页");
+    expect(html).not.toMatch(/example\.org|<link|<iframe|<embed|<object|<img/);
+    for (const [anchor] of html.matchAll(/<a [^>]+>/g)) {
+      expect(anchor).toContain('target="_blank"');
+      expect(anchor).toContain('rel="noopener noreferrer"');
+      expect(anchor.toLowerCase()).toContain('referrerpolicy="no-referrer"');
+    }
+  });
+
+  it("requires the exact stock, year, full digest and all original evidence checks", () => {
+    const a = answer("600519", 2023, moutai);
+    expect(hrefs(render(question(a)))).toEqual([moutaiUrl]);
+    for (const unknown of [
+      answer("600519", 2022, moutai), answer("600309", 2023, moutai),
+      answer("600519", 2023, wanhua), answer("600519", 2023, moutai.slice(0, 63) + "2"),
+    ]) {
+      const html = render(question(unknown));
+      expect(html).toContain("<input");
+      expect(hrefs(html)).toEqual([]);
+    }
+    const q = question(a);
+    expect(render({ ...q, page: q.page.replace(execution, "") })).toBe("");
+    expect(render(statement(a, answer(), a))).toBe("");
+    expect(render({ ...statement(a), evidence: undefined })).toBe("");
+    a.evidence.data_source = "fixture:600519 · 2023 年年度报告";
+    expect(render(question(a))).toBe("");
+  });
+
+  it("merges only pages supported by their own claim, separately per PDF", () => {
+    const first = {
+      ...answer("600519", 2023, moutai.toUpperCase()),
+      provenance: { total: { page: 60 }, missing: { page: 59 } },
+      flag_inputs: { flag: { missing: { page: 5 } } },
+    };
+    const second = {
+      ...answer("600519", 2023, moutai),
+      provenance: { total: { page: 60 }, current: { page: 63 } },
+      flag_inputs: { flag: { current: { page: 7 } } },
+    };
+    const other = { ...answer("600309", 2019, wanhua), provenance: { total: { page: 213 } } };
+    const result = statement(first, second, other);
+    result.evidence = [
+      page(first) + "\n        年报第 60 页",
+      page(second) + "\n        年报第 60 页\n        年报第 59 页\n        年报第 5 页\n        年报第 63 页\n        年报第 7 页",
+      page(other) + "\n        年报第 213 页",
+    ];
+    result.page = result.evidence.join("\n");
+    expect(hrefs(render(result))).toEqual([
+      moutaiUrl, moutaiUrl + "#page=7", moutaiUrl + "#page=60", moutaiUrl + "#page=63",
+      wanhuaUrl, wanhuaUrl + "#page=213",
+    ]);
+  });
+
+  it("does not use the echoed question as a source location", () => {
+    const q = question({ ...answer("600309", 2019, wanhua), provenance: { assets: { page: 72 } } });
+    q.page = "问的是什么\n    年报第 72 页的资产是多少？\n\n" + q.page +
+      "\n        年报第 60 页「2019年12月31日」列";
+    expect(hrefs(render(q))).toEqual([wanhuaUrl]);
+  });
+
+  it("checks page range, integer type and exact printed anchor without parsing the page", () => {
+    const a = {
+      ...answer("600519", 2023, moutai),
+      provenance: {
+        first: { page: 1 }, last: { page: 143 }, over: { page: 144 }, string: { page: "4" },
+        zero: { page: 0 }, negative: { page: -2 }, fraction: { page: 2.5 }, partial: { page: 8 },
+      },
+      flag_inputs: { flag: { injected: { page: "1#other" }, over: { page: 145 } } },
+    };
+    const q = question(a);
+    for (const n of [1, 143, 144, 145, 4, 0, -2, 2.5, 80, "1#other"]) q.page += `\n        年报第 ${n} 页`;
+    expect(hrefs(render(q))).toEqual([moutaiUrl, moutaiUrl + "#page=1", moutaiUrl + "#page=143"]);
+  });
+
+  it("ignores malformed or absent optional structures without disabling the local check", () => {
+    const a = answer("600309", 2019, wanhua);
+    for (const bad of [null, 1, "x", [{ page: 6 }], { bad: null }, { bad: [{ page: 6 }] },
+      { bad: { page: {} } }, { bad: { page: 214 } }]) {
+      const q = question({ ...a, provenance: bad, flag_inputs: { malformed: bad } });
+      q.page += "\n        年报第 6 页\n        年报第 214 页";
+      const html = render(q);
+      expect(html).toContain("<input");
+      expect(hrefs(html)).toEqual([wanhuaUrl]);
+    }
+    const q = question({ ...a, provenance: { good: { page: 6 } }, flag_inputs: [{ field: { page: 9 } }] });
+    q.page += "\n        年报第 6 页\n        年报第 9 页";
+    expect(hrefs(render(q))).toEqual([wanhuaUrl, wanhuaUrl + "#page=6"]);
+  });
+});
+
 describe("PdfDigestCheck", () => {
   it("offers a collapsed local check for a question without a form or file field", () => {
     const html = render(question());

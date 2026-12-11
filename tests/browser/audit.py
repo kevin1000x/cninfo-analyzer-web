@@ -14,6 +14,8 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://127.0.0.1:5173"
+WANHUA = "https://static.cninfo.com.cn/finalpage/2020-03-31/1207432775.PDF"
+MOUTAI = "https://static.cninfo.com.cn/finalpage/2024-04-03/1219506510.PDF"
 
 
 @contextmanager
@@ -75,11 +77,34 @@ def assert_contrast(locator, pseudo=None):
     assert ratio >= 4.5, (locator, ratio)
 
 
+def assert_pdf_links(report, pdf, pages):
+    """Inspect anchors only. Neither open a new tab nor download a PDF."""
+    links = report.locator("details a")
+    expected = [pdf] + [f"{pdf}#page={number}" for number in pages]
+    expect(links).to_have_count(len(expected))
+    expect(links.first).to_contain_text("在巨潮查看原件")
+    for index, href in enumerate(expected):
+        link = links.nth(index)
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute("href", href)
+        expect(link).to_have_attribute("target", "_blank")
+        expect(link).to_have_attribute("rel", "noopener noreferrer")
+        expect(link).to_have_attribute("referrerpolicy", "no-referrer")
+        assert link.evaluate("a => a.getBoundingClientRect().right <= innerWidth")
+
+
 def check(browser, width, theme):
     context = browser.new_context(
         viewport={"width": width, "height": 880}, color_scheme=theme, reduced_motion="reduce",
-        device_scale_factor=2 if width == 1360 else 1,
+        device_scale_factor=2 if width == 1360 else 1, service_workers="block",
     )
+    external = []
+
+    def block_external(route):
+        external.append(route.request.url)
+        route.abort()
+
+    context.route(lambda url: not url.startswith(ORIGIN + "/"), block_external)
     context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
     page = context.new_page()
     errors, posts = [], []
@@ -110,6 +135,8 @@ def check(browser, width, theme):
     report.wait_for()
     assert "0.5464" in full.text_content()
     expect(fingerprints).to_be_visible()
+    fingerprints.press("Enter")
+    assert_pdf_links(report, WANHUA, [6, 72])
 
     page.locator("section summary").filter(has_text="合成样例").first.click()
     page.locator('button[aria-label*="900001"]').first.click()
@@ -117,6 +144,7 @@ def check(browser, width, theme):
     report.wait_for()
     assert "合成样例" in report.locator("header").inner_text()
     expect(fingerprints).not_to_be_attached()
+    expect(report.locator("a")).to_have_count(0)
 
     button("五态示例").click()
     expect(report).not_to_be_attached()
@@ -136,6 +164,9 @@ def check(browser, width, theme):
     expect(local).to_have_count(1)
     expect(local).to_be_hidden()
     fingerprints.press("Enter")
+    # The first page shortcut for each report comes from restatement evidence.
+    pages = [5, 59, 60, 63, 64]
+    assert_pdf_links(report, MOUTAI, pages)
     expect(local).to_have_accessible_name("600519 · 2023 年度报告 PDF 的 SHA-256")
     local.fill(digest.upper())
     match = report.get_by_text("文件指纹相同", exact=True)
@@ -148,11 +179,12 @@ def check(browser, width, theme):
     expect(report.get_by_text("文件指纹不同", exact=False)).to_be_visible()
     expect(match).not_to_be_attached()
     assert full.text_content() == result["page"] and len(posts) == 3
-    fingerprints.press("Enter")
 
     filters = page.get_by_role("group", name="按判定筛选")
     filters.get_by_role("button", name="不一致").click()
     assert report.locator("li").count() == 1
+    assert_pdf_links(report, MOUTAI, pages)
+    fingerprints.press("Enter")
     assert_contrast(report.locator("li").get_by_text("3.", exact=True))
     summary = report.locator("li[value='3'] summary")
     evidence = report.locator("li pre")
@@ -263,6 +295,7 @@ def check(browser, width, theme):
     button("核一遍").click()
     report.wait_for()
     assert not report.locator("summary").count()
+    expect(report.locator("a")).to_have_count(0)
     expect(copy_claim).not_to_be_attached()
     assert full.text_content() == result["page"]
     # Preserve all other fields but pair a green verdict with a refused answer.
@@ -301,6 +334,7 @@ def check(browser, width, theme):
     page.locator('button[aria-label*="600309"]').first.click()
     expect(edit).to_have_value("600309 2019 年的资产负债率是多少？")
     assert not errors, errors
+    assert not external, external
     print(width, theme, "passed", flush=True)
     context.close()
 

@@ -70,6 +70,9 @@ export interface Answer {
   refusal: Refusal | null;
   flags: string[];
   deferred_flags: string[];
+  /** Optional field maps. Only the PDF shortcuts inspect their untrusted page numbers. */
+  provenance?: unknown;
+  flag_inputs?: unknown;
   evidence: {
     data_source?: string | null;
     source_pdf_sha256?: string | null;
