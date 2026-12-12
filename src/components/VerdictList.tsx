@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { CopyTextButton } from "@/components/CopyTextButton";
 import { Button, Chip } from "@/components/ui";
+import { filterClaims } from "@/lib/claimFilter";
 import type { Claim, Verdict, VerifyReport } from "@/lib/auditApi";
 
 // Keep the server's claim text, reason, inherited context and evidence verbatim.
@@ -43,25 +44,27 @@ interface VerdictListProps {
 const PAGE_SIZE = 24;
 
 export function VerdictList({ report, evidence }: VerdictListProps) {
+  const find = useRef<HTMLInputElement>(null);
   const pager = useRef<HTMLElement>(null);
   const pageSelect = useRef<HTMLSelectElement>(null);
   const [view, setView] = useState({
     report,
     revision: 0,
+    query: "",
     filter: null as Verdict | null,
     page: 1,
   });
   // Re-checking the same text still gives us a new report. Reset the filter
   // and re-key native disclosures together, before showing any of its rows.
   if (view.report !== report) {
-    setView({ report, revision: view.revision + 1, filter: null, page: 1 });
+    setView({ report, revision: view.revision + 1, query: "", filter: null, page: 1 });
   }
 
-  // Keep the original indices. The text byte limit can still accommodate
-  // thousands of short statements, including ones with no evidence.
-  const indices = report.claims.flatMap((claim, index) =>
-    !view.filter || claim.verdict === view.filter ? [index] : [],
-  );
+  const { indices, counts, total, searching } = filterClaims(report.claims, view.query, view.filter);
+  function search(query: string) {
+    setView({ ...view, query, page: 1 });
+  }
+
   const pageCount = Math.ceil(indices.length / PAGE_SIZE);
   const start = (view.page - 1) * PAGE_SIZE;
   const visible = indices.slice(start, start + PAGE_SIZE);
@@ -79,9 +82,33 @@ export function VerdictList({ report, evidence }: VerdictListProps) {
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
+      {report.claims.length > PAGE_SIZE && (
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-fg sm:max-w-sm">
+            <span className="shrink-0">查找声明原文</span>
+            <input ref={find} type="text" role="searchbox" autoComplete="off" spellCheck={false}
+              className="h-9 min-w-0 flex-1 scroll-mt-20 rounded-md border border-border bg-surface-2 px-2 text-base text-fg placeholder:text-fg-2 focus-visible:outline-2 focus-visible:outline-accent sm:text-sm"
+              placeholder="公司、指标或数值" value={view.query}
+              onChange={e => search(e.currentTarget.value)}
+              onKeyDown={e => {
+                if (e.key === "Escape" && !e.nativeEvent.isComposing && view.query) {
+                  e.preventDefault();
+                  search("");
+                }
+              }}
+            />
+          </label>
+          {view.query && (
+            <Button type="button" size="sm" className="h-9"
+              onClick={() => { search(""); find.current?.focus(); }}>
+              清除查找
+            </Button>
+          )}
+        </div>
+      )}
       <div role="group" aria-label="按判定筛选" className="flex flex-wrap items-center gap-1.5">
         {[null, ...ORDER].map((v) => {
-          const total = v ? report.counts[v] ?? 0 : report.claims.length;
+          const count = v ? counts[v] : total;
           const selected = view.filter === v;
           return (
             <Button
@@ -89,7 +116,7 @@ export function VerdictList({ report, evidence }: VerdictListProps) {
               type="button"
               size="sm"
               aria-pressed={selected}
-              disabled={!!v && !total}
+              disabled={!!v && !count && !selected}
               onClick={() => setView({ ...view, filter: v, page: 1 })}
               className={
                 selected
@@ -98,11 +125,19 @@ export function VerdictList({ report, evidence }: VerdictListProps) {
               }
             >
               {v ? LABEL[v] : "全部"}
-              <span className="font-mono tabular-nums">{total}</span>
+              <span className="font-mono tabular-nums">{count}</span>
             </Button>
           );
         })}
       </div>
+
+      {searching && (
+        <p role="status" className="text-xs leading-relaxed text-fg-2 tabular-nums">
+          {indices.length
+            ? `匹配 ${indices.length} 条，保留原序号。查找不影响完整报告。`
+            : total ? "当前判定下没有匹配的声明。切换到「全部」可查看其他匹配项。" : "没有匹配的声明，请修改或清除查找内容。"}
+        </p>
+      )}
 
       {pageCount > 1 && (
         <nav ref={pager} tabIndex={-1} aria-label="声明分页"

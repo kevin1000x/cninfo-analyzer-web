@@ -51,6 +51,15 @@ describe("VerdictList", () => {
     expect(html).toContain("主体 600519 承自前一句");
   });
 
+  it("offers local search only when the original report exceeds one page", () => {
+    for (const length of [1, 24, 25, 4000]) {
+      const claims = Array.from({ length }, () => claim("NOT_CHECKABLE"));
+      const html = renderToStaticMarkup(<VerdictList report={{ ...report, claims }} />);
+      expect(html.includes("查找声明原文")).toBe(length > 24);
+      expect(html.match(/<li /g)).toHaveLength(Math.min(length, 24));
+    }
+  });
+
   it("keeps source and escaped evidence with their original claim numbers", () => {
     const rows = render([null, "条目二\n   缩进", "<b>条目三</b>"]).split("<li ");
     expect(rows[1]).not.toContain("完整报告");
