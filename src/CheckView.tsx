@@ -3,6 +3,8 @@ import { AskForm } from "@/components/AskForm";
 import { CopyTextButton } from "@/components/CopyTextButton";
 import { CoveragePanel } from "@/components/CoveragePanel";
 import { PdfDigestCheck } from "@/components/PdfDigestCheck";
+import { ReplayLink } from "@/components/ReplayLink";
+import { MAX_VERIFY_BYTES, type AuditDraft } from "@/lib/auditLink";
 import { VerdictList } from "@/components/VerdictList";
 import { Button, Chip } from "@/components/ui";
 import {
@@ -11,9 +13,6 @@ import {
   type Coverage,
   type VerifyResponse,
 } from "@/lib/auditApi";
-
-/** Mirrors service.api.MAX_VERIFY_BYTES. */
-const MAX_VERIFY_BYTES = 8000;
 
 const EXAMPLES = [
   {
@@ -31,11 +30,12 @@ function message(err: unknown) {
 }
 
 /** One input for questions and claims. Only the server decides which (D-041). */
-export function CheckView() {
+export function CheckView({ draft }: { draft?: AuditDraft }) {
   const [coverage, setCoverage] = useState<Coverage | null>(null);
   const [coverageError, setCoverageError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(draft?.text ?? "");
+  const [prefill, setPrefill] = useState(draft);
   const [result, setResult] = useState<VerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,6 +60,7 @@ export function CheckView() {
   // A report belongs to one submission, even when two drafts happen to match.
   // An edit, example, coverage click or retry must retire it immediately.
   function reset() {
+    setPrefill(undefined);
     inflight.current?.abort();
     inflight.current = null;
     setBusy(false);
@@ -116,6 +117,16 @@ export function CheckView() {
         }}
       />
 
+      {prefill?.invalid ? (
+        <p role="alert" className="text-sm text-fg-2">
+          复算链接不完整或内容无效，未填入原文。请检查链接或手动粘贴。
+        </p>
+      ) : prefill?.text && (
+        <p role="status" className="text-sm leading-relaxed text-fg-2">
+          已从链接填入原文，尚未提交。请确认内容和来源，再点击「核一遍」。刷新页面会清空草稿。
+        </p>
+      )}
+
       {coverage && (
         <AskForm
           inputRef={input}
@@ -153,12 +164,12 @@ export function CheckView() {
       <span role="status" className="sr-only">
         {busy ? "正在核查" : result ? "已生成核查报告" : ""}
       </span>
-      {result && <Report result={result} />}
+      {result && <Report result={result} text={text} />}
     </div>
   );
 }
 
-function Report({ result }: { result: VerifyResponse }) {
+function Report({ result, text }: { result: VerifyResponse; text: string }) {
   const { report } = result;
   const page = useRef<HTMLPreElement>(null);
   const article = useRef<HTMLElement>(null);
@@ -197,6 +208,8 @@ function Report({ result }: { result: VerifyResponse }) {
         </div>
         <CopyTextButton label="复制完整报告" text={result.page} original={page} />
       </header>
+
+      <ReplayLink text={text} />
 
       {result.model_note && (
         <p className="border-b border-border px-4 py-3 text-[13px] leading-relaxed text-fg-2 wrap-anywhere">

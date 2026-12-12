@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckView } from "@/CheckView";
+import { auditRoute } from "@/lib/auditLink";
 import { JobForm } from "@/components/JobForm";
 import { StreamView } from "@/components/StreamView";
 import { ResultCard } from "@/components/ResultCard";
@@ -28,12 +29,6 @@ const VIEWS: Array<{ id: View; label: string; href: string }> = [
   { id: "audit", label: "结论核查", href: "#/audit" },
 ];
 
-function readHash(): View {
-  return window.location.hash.replace(/^#\/?/, "") === "audit"
-    ? "audit"
-    : "batch";
-}
-
 interface FinalState {
   status: "done" | "error";
   rows: number;
@@ -50,7 +45,10 @@ const PIPELINE_STEPS = [
 ];
 
 function App() {
-  const [view, setView] = useState<View>(readHash);
+  const [route, setRoute] = useState(() => ({
+    draft: auditRoute(window.location.hash), visit: 0,
+  }));
+  const view: View = route.draft ? "audit" : "batch";
   const [jobId, setJobId] = useState<string | null>(null);
   // Lazy init: if no stored id, we're already in the "boot complete" state
   // and the effect below has nothing to do — no synchronous setState in an
@@ -65,9 +63,32 @@ function App() {
   // <button onClick> that swapped state instead would look identical and
   // quietly break Cmd-click, middle-click and the back button.
   useEffect(() => {
-    const onHash = () => setView(readHash());
+    // Read once. Remove draft text from the address without adding history
+    // entries or repeating the request when another link arrives in this tab.
+    let lastHash = window.location.hash;
+    const clearFragment = () => {
+      if (window.location.hash.startsWith("#/audit?")) {
+        window.history.replaceState({ ...window.history.state, replay: performance.now() }, "", "#/audit");
+      }
+      lastHash = window.location.hash;
+    };
+    const onHash = () => {
+      const draft = auditRoute(window.location.hash);
+      setRoute(previous => ({ draft, visit: previous.visit + 1 }));
+      clearFragment();
+    };
+    // Two scrubbed history entries can have identical addresses. The browser
+    // only fires popstate then. Never persist the private draft in history.
+    const onHistory = () => {
+      if (lastHash === "#/audit" && window.location.hash === lastHash) onHash();
+    };
+    clearFragment();
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    window.addEventListener("popstate", onHistory);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("popstate", onHistory);
+    };
   }, []);
 
   // On first render, see if we left a job behind in localStorage. Verify
@@ -184,7 +205,7 @@ function App() {
       </header>
 
       <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-10">
-        {view === "audit" && <CheckView />}
+        {route.draft && <CheckView key={route.visit} draft={route.draft} />}
 
         {/*
           `bootChecked` gates only the batch view: it is waiting to hear whether

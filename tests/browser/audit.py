@@ -300,6 +300,65 @@ def check(browser, width, theme):
         expect(report.get_by_text("其他原因的合并范围变动", exact=False).first).to_be_visible()
         capture("scope-" + code)
 
+    # A replay link is a text draft. Never submit it on load or send the
+    # fragment over the network, including after same-tab navigation.
+    draft = "贵州茅台 2023 年毛利率 91.96%。\n复核 + & <b>测试</b> #"
+    edit.fill(draft)
+    edit.press("Control+Enter")
+    report.wait_for()
+    original = full.text_content()
+    before = len(posts)
+    generate = button("生成复算链接")
+    expect(generate).to_have_count(1, timeout=3500)
+    generate.press("Enter")
+    link = report.get_by_label("复算链接原文")
+    expect(link).to_be_visible()
+    href = link.text_content()
+    assert href.startswith(ORIGIN + "/#/audit?text=") and "&bytes=" in href
+    assert len(posts) == before
+    button("复制复算链接").click()
+    page.wait_for_function("async url => (await navigator.clipboard.readText()) === url", arg=href)
+    capture("share")
+
+    opened = context.new_page()
+    requests = []
+    opened.on("request", lambda req: requests.append((req.method, req.url)))
+    opened.goto(href)
+    other = opened.locator("textarea")
+    expect(other).to_have_value(draft)
+    expect(opened.get_by_text("已从链接填入原文", exact=False)).to_be_visible()
+    assert opened.url == ORIGIN + "/#/audit"
+    assert not opened.locator("article").count() and not opened.locator("form b").count()
+    assert all(method == "GET" and "text=" not in url for method, url in requests)
+    other.press("Control+Enter")
+    expect(opened.get_by_label("完整核查报告原文")).to_have_text(original, use_inner_text=False)
+    assert opened.get_by_label("完整核查报告原文").text_content() == original
+    assert len([r for r in requests if r[0] == "POST"]) == 1
+    opened.close()
+
+    page.goto(href[:-1])
+    expect(page.get_by_text("复算链接不完整", exact=False)).to_be_visible()
+    expect(edit).to_have_value("")
+    expect(report).not_to_be_attached()
+    page.goto(href)
+    expect(edit).to_have_value(draft)
+    assert len(posts) == before
+    edit.fill("新的草稿")
+    expect(page.get_by_text("已从链接填入原文", exact=False)).not_to_be_attached()
+    page.goto(href)
+    expect(edit).to_have_value(draft)
+    assert len(posts) == before
+
+    # Scrubbed links share the same URL. Back/forward still retire the draft
+    # even if the browser has no hashchange event to dispatch.
+    page.evaluate("history.back()")
+    expect(edit).to_have_value("")
+    expect(report).not_to_be_attached()
+    edit.fill("只在当前历史项显示")
+    page.evaluate("history.forward()")
+    expect(edit).to_have_value("")
+    assert len(posts) == before
+
     # Simulate a server predating indexed evidence, then an invalid response.
     endpoint = "**/api/audit/verify"
     legacy = {key: value for key, value in result.items() if key != "evidence"}
