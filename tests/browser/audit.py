@@ -94,6 +94,23 @@ def assert_pdf_links(report, pdf, pages):
         assert link.evaluate("a => a.getBoundingClientRect().right <= innerWidth")
 
 
+def capture_next_response(page, pattern):
+    # Chromium can discard streamed bodies from its network inspector. Tee
+    # the next matching response without resubmitting it.
+    page.evaluate("""pattern => {
+        delete window.capturedBody
+        const original = window.fetch
+        window.fetch = async (...args) => {
+            const response = await original(...args)
+            if (response.url.includes(pattern)) {
+                window.fetch = original
+                window.capturedBody = response.clone().text()
+            }
+            return response
+        }
+    }""", pattern)
+
+
 def check_metric_details(page, picker, search, metrics, button, capture, requests):
     """A definition is fetched explicitly. It must never replace a live report."""
     detail = "**/api/audit/coverage?metric=*"
@@ -105,9 +122,12 @@ def check_metric_details(page, picker, search, metrics, button, capture, request
     prior = full.text_content()
     assert not requests
     expect(load).to_be_visible(timeout=1800)
+    capture_next_response(page, '/api/audit/coverage?metric=')
     with page.expect_response(detail) as response:
         load.press("Enter")
-    definition = response.value.json()
+    assert response.value.status == 200
+    page.wait_for_function("window.capturedBody !== undefined")
+    definition = json.loads(page.evaluate("window.capturedBody"))
     expected = definition["page"]
     assert requests == [("GET", ORIGIN + "/api/audit/coverage?metric=" + metrics.input_value())]
     expect(original).to_be_visible()
@@ -219,6 +239,16 @@ def check(browser, width, theme):
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
 
+    def download_report(expected):
+        before = len(posts)
+        target = button("下载完整报告")
+        with page.expect_download(timeout=4000) as received:
+            target.press("Enter")
+        file = received.value
+        assert file.suggested_filename == "finaudit-report.txt"
+        assert file.path().read_bytes() == expected.encode("utf-8")
+        assert len(posts) == before
+
     def capture(name):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if folder := os.environ.get("AUDIT_SCREENSHOTS"):
@@ -248,25 +278,13 @@ def check(browser, width, theme):
 
     button("五态示例").click()
     expect(report).not_to_be_attached()
-    # Chromium can discard streamed bodies from its network inspector. Tee
-    # this one real response without replaying the verification request.
-    page.evaluate("""() => {
-        const original = window.fetch
-        window.fetch = async (...args) => {
-            const response = await original(...args)
-            if (response.url.endsWith('/verify')) {
-                window.fetch = original
-                window.framesText = response.clone().text()
-            }
-            return response
-        }
-    }""")
+    capture_next_response(page, '/api/audit/verify')
     with page.expect_response("**/api/audit/verify") as api:
         button("核一遍").click()
     assert api.value.request.headers.get("accept") == "application/x-ndjson"
     assert api.value.headers["content-type"].split(";")[0] == "application/x-ndjson"
-    page.wait_for_function("window.framesText !== undefined")
-    first, second, result = map(json.loads, page.evaluate("window.framesText").splitlines())
+    page.wait_for_function("window.capturedBody !== undefined")
+    first, second, result = map(json.loads, page.evaluate("window.capturedBody").splitlines())
     assert "输入已校验" in first["progress"]
     assert "正在生成证据页" in second["progress"]
     report.wait_for()
@@ -349,6 +367,16 @@ def check(browser, width, theme):
     page.wait_for_function("""async () => (await navigator.clipboard.readText()) ===
         document.querySelector('pre[aria-label=完整核查报告原文]').textContent""")
     assert len(posts) == 3 and full.text_content() == result["page"]
+    # Failure to create a local Blob URL must leave the original report accessible.
+    page.evaluate("window.savedBlobURL = URL.createObjectURL; URL.createObjectURL = undefined")
+    button("下载完整报告").click()
+    warning = report.get_by_text("无法启动下载，请复制完整报告。", exact=True)
+    expect(warning).to_be_visible()
+    expect(button("复制完整报告")).to_be_enabled()
+    capture("download-fallback")
+    page.evaluate("URL.createObjectURL = window.savedBlobURL; delete window.savedBlobURL")
+    download_report(result["page"])
+    expect(warning).not_to_be_attached()
     with deny_copy_on_exit(page):
         copy_claim.click()
         button("清空").click()
@@ -577,6 +605,7 @@ def check(browser, width, theme):
     expect(pages).not_to_be_attached()
     expect(rows.first).to_have_attribute("value", "50")
     assert full.text_content() == whole
+    download_report(whole)
     button("复制完整报告").click()
     page.wait_for_function("async t => (await navigator.clipboard.readText()) === t", arg=whole)
     assert len(posts) == before

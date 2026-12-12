@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AskForm } from "@/components/AskForm";
 import { CopyTextButton } from "@/components/CopyTextButton";
 import { CoveragePanel } from "@/components/CoveragePanel";
+import { DownloadReportButton } from "@/components/DownloadReportButton";
 import { PdfDigestCheck } from "@/components/PdfDigestCheck";
 import { ReplayLink } from "@/components/ReplayLink";
 import { MAX_VERIFY_BYTES, type AuditDraft } from "@/lib/auditLink";
@@ -217,7 +218,10 @@ function Report({ result, text }: { result: VerifyResponse; text: string }) {
             </span>
           )}
         </div>
-        <CopyTextButton label="复制完整报告" text={result.page} original={page} />
+        <div className="flex flex-wrap items-center gap-2">
+          <CopyTextButton label="复制完整报告" text={result.page} original={page} />
+          <DownloadReportButton page={result.page} />
+        </div>
       </header>
 
       <ReplayLink text={text} />
