@@ -43,6 +43,12 @@ function DigestField({ label, digest, original }: ReportPdf) {
               <a {...pdfLink} key={n} href={`${original.url}#page=${n}`}>第 {n} 页</a>
             ))}
           </div>
+          {original.scopeOther && (
+            <p className="mt-1">
+              核对「其他原因的合并范围变动」勾选项。
+              <a {...pdfLink} href={`${original.url}#page=${original.scopeOther}`}>续页 · 第 {original.scopeOther} 页</a>
+            </p>
+          )}
           <p className="mt-1">
             在新标签页打开。{original.pages.size > 0 && "部分阅读器无法自动跳页，请按证据页码查找。"}
           </p>

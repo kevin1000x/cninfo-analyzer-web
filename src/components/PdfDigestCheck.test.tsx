@@ -245,3 +245,28 @@ describe("PdfDigestCheck", () => {
     }
   });
 });
+
+describe("跨页附注的复核", () => {
+  it.each([
+    ["600519", 2023, moutai, moutaiUrl, 120, 121],
+    ["600309", 2019, wanhua, wanhuaUrl, 169, 173],
+  ] as const)("opens the relevant checkbox after the section start for %s", (code, year, hash, url, start, more) => {
+    const a = answer(code, year, hash);
+    a.flags = ["scope_change"];
+    const entry = { page: start, value: "是", cell_state: "VALUE_PRESENT", column_header: null };
+    a.flag_inputs = { scope_change: { "notes.consolidation_scope_change": entry } };
+    const q = question(a);
+    q.page += "\n        年报第 " + start + " 页起，见「合并范围的变更」";
+    expect(hrefs(render(q))).toEqual([url, url + "#page=" + start, url + "#page=" + more]);
+    expect(render(q)).toContain("其他原因的合并范围变动");
+    expect(hrefs(render(question(a)))).toEqual([url]);
+    a.flags = [];
+    expect(hrefs(render(q))).not.toContain(url + "#page=" + more);
+    a.flags = ["scope_change"];
+    entry.value = "否";
+    expect(hrefs(render(q))).not.toContain(url + "#page=" + more);
+    entry.value = "是";
+    a.flag_inputs = { scope_change: { "notes.business_combination_type": entry } };
+    expect(hrefs(render(q))).not.toContain(url + "#page=" + more);
+  });
+});

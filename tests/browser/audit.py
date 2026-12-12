@@ -287,6 +287,19 @@ def check(browser, width, theme):
     assert "0.919649" in full.text_content()
     picker.press("Enter")
 
+    # A scope-change reference starts a section. The checked box is on a later page.
+    for code, year, pdf, pages in [
+        ("600519", 2023, MOUTAI, [61, 120, 121]),
+        ("600309", 2019, WANHUA, [73, 169, 173]),
+    ]:
+        edit.fill(f"\ufeff\n{code} {year} 年少数股东权益占比是多少？")
+        edit.press("Control+Enter")
+        report.wait_for()
+        fingerprints.press("Enter")
+        assert_pdf_links(report, pdf, pages)
+        expect(report.get_by_text("其他原因的合并范围变动", exact=False).first).to_be_visible()
+        capture("scope-" + code)
+
     # Simulate a server predating indexed evidence, then an invalid response.
     endpoint = "**/api/audit/verify"
     legacy = {key: value for key, value in result.items() if key != "evidence"}

@@ -5,17 +5,24 @@ import type { Answer, VerifyResponse } from "./auditApi";
 const PUBLIC_PDFS = [
   {
     entity: "600519", period: 2023, pageCount: 143,
+    scopeStart: 120, scopeOther: 121,
     digest: "2125ff97a452ea79b0d784e2432f7d224b6aecc330b644b593477d69e22f4ed1",
     url: "https://static.cninfo.com.cn/finalpage/2024-04-03/1219506510.PDF",
   },
   {
     entity: "600309", period: 2019, pageCount: 213,
+    scopeStart: 169, scopeOther: 173,
     digest: "87411c60fd8471d7b9cdfe4a0f127c660622634e34905d21ad5e1c539a682d12",
     url: "https://static.cninfo.com.cn/finalpage/2020-03-31/1207432775.PDF",
   },
 ];
 
-type Original = { url: string; pageCount: number; pages: Set<number> };
+type Original = {
+  url: string;
+  pageCount: number;
+  pages: Set<number>;
+  scopeOther?: number;
+};
 export type ReportPdf = { label: string; digest: string; original?: Original };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -83,14 +90,26 @@ export function reportPdfs({ report, page, evidence }: VerifyResponse) {
       files.set(label, null);
       return;
     }
+    const match = PUBLIC_PDFS.find(entry =>
+      entry.entity === entity && entry.period === period && entry.digest === digest);
     if (!file) {
       file = { label, digest: pdf };
-      const match = PUBLIC_PDFS.find(entry =>
-        entry.entity === entity && entry.period === period && entry.digest === digest);
       if (match) file.original = { url: match.url, pageCount: match.pageCount, pages: new Set() };
       files.set(label, file);
     }
-    if (file.original) addPages(answer, snippet, file.original);
+    if (!file.original || !match) return;
+    addPages(answer, snippet, file.original);
+    // The cited page is the start of a section. This separate reading aid points
+    // to its "其他原因" checkbox in these two PDFs only. It never adds a citation.
+    const { flag_inputs: inputs, flags } = answer;
+    if (!Array.isArray(flags) || !flags.includes("scope_change") ||
+        !isRecord(inputs) || !isRecord(inputs.scope_change)) return;
+    const field = inputs.scope_change["notes.consolidation_scope_change"];
+    if (isRecord(field) && field.value === "是" && field.cell_state === "VALUE_PRESENT" &&
+        field.page === match.scopeStart && field.column_header === null &&
+        snippet.includes(`\n        年报第 ${match.scopeStart} 页起，见「合并范围的变更」`)) {
+      file.original.scopeOther = match.scopeOther;
+    }
   }
   if (report.read_as === "QUESTION") add(report.answer, page);
   else if (Array.isArray(evidence) && evidence.length === report.claims.length) {
