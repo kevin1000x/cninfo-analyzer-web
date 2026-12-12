@@ -184,17 +184,8 @@ async function requestJson<T>(
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
     const resp = await fetch(BASE + path, { ...init, signal: controller.signal });
-    // Only 200 carries a complete verification report, even if a partial
-    // response happens to end on a valid JSON or NDJSON record boundary.
-    if (path === "/verify" && resp.ok && resp.status !== 200) {
-      void resp.body?.cancel().catch(() => {});
-      throw new AuditApiError(502, "未收到完整的核查报告，请重试。");
-    }
-    // A legacy backend can answer the same request once with plain JSON.
-    // A progress stream never causes the original POST to be retried.
-    const type = resp.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
-    if (resp.status === 200 && onProgress && type === NDJSON) {
-      return await readProgress<T>(resp, controller.signal, onProgress);
+    if (path === "/verify") {
+      return await readVerification<T>(resp, controller.signal, onProgress);
     }
     return await asJson<T>(resp);
   } catch (error) {
@@ -212,69 +203,107 @@ async function requestJson<T>(
 }
 
 const NDJSON = "application/x-ndjson";
+// An 8,000-byte paste can produce 4,000 verdicts (~3.54 MB) even with
+// the server's 24-check limit. Count actual decompressed bytes from fetch.
+const MAX_VERIFY_RESPONSE_BYTES = 16 * 1024 * 1024;
+// The service currently sends two short labels, each under 64 UTF-8 bytes.
+const MAX_PROGRESS_MESSAGES = 32;
+const MAX_PROGRESS_BYTES = 512;
 
 // Only complete progress records are visible immediately. Hold the single
 // result until EOF so a second result or a broken last frame cannot win.
-async function readProgress<T>(
+async function readVerification<T>(
   response: Response,
   signal: AbortSignal,
-  onProgress: (message: string) => void,
+  onProgress?: (message: string) => void,
 ): Promise<T> {
   const invalid = new AuditApiError(502, "未收到完整的核查报告，请重试。");
-  if (!response.body) throw invalid;
-  const reader = response.body
-    .pipeThrough(new TextDecoderStream("utf-8", { fatal: true }), { signal })
-    .getReader();
+  // Only 200 carries a complete report, even when a partial response ends
+  // on a valid JSON or NDJSON record boundary.
+  if (response.ok && response.status !== 200) {
+    void response.body?.cancel().catch(() => {});
+    throw invalid;
+  }
+  if (!response.body) throw response.ok ? invalid : httpError(response.status, "");
+  // A legacy backend can answer the same POST once with plain JSON.
+  const type = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  const progress = response.ok && type === NDJSON ? onProgress : undefined;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const encoder = new TextEncoder();
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  let bytes = 0;
+  let messages = 0;
   let tail = "";
   let result: T | undefined;
   try {
+    signal.throwIfAborted();
     while (true) {
       const { done, value } = await reader.read();
       signal.throwIfAborted();
       if (done) break;
-      // Split each decoded chunk once, even when a large report spans
-      // hundreds of reads. The server terminates every record with LF.
-      const lines = value.split("\n");
-      lines[0] = tail + lines[0];
-      tail = lines.pop()!;
-      for (const line of lines) {
+      bytes += value.byteLength;
+      if (bytes > MAX_VERIFY_RESPONSE_BYTES) throw invalid;
+      const chunk = decoder.decode(value, { stream: true });
+      if (!progress) {
+        tail += chunk;
+        continue;
+      }
+      // Scan only new text. Splitting a malformed chunk on every LF can
+      // create millions of entries before we get to the first bad line.
+      let start = 0;
+      for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
         signal.throwIfAborted();
         if (result !== undefined) throw invalid;
+        const line = tail + chunk.slice(start, end);
+        start = end + 1;
+        tail = "";
         const record: unknown = JSON.parse(line);
         if (!record || typeof record !== "object" || Array.isArray(record)) throw invalid;
         if ("progress" in record) {
-          if (Object.keys(record).length !== 1 ||
-              typeof record.progress !== "string" || !record.progress.trim()) throw invalid;
-          onProgress(record.progress);
+          const message = record.progress;
+          if (messages >= MAX_PROGRESS_MESSAGES || Object.keys(record).length !== 1 ||
+              typeof message !== "string" || message.length > MAX_PROGRESS_BYTES ||
+              !message.trim() || encoder.encode(message).length > MAX_PROGRESS_BYTES) throw invalid;
+          messages++;
+          progress(message);
         } else {
           result = record as T;
         }
       }
+      tail += chunk.slice(start);
     }
+    tail += decoder.decode();
+    if (!response.ok) throw httpError(response.status, tail);
+    if (!progress) return JSON.parse(tail) as T;
     if (tail || result === undefined) throw invalid;
     return result;
-  } catch {
+  } catch (error) {
     // Avoid exposing raw data from the JSON parser or decoder in an error.
-    void reader.cancel().catch(() => {});
+    cancel();
     signal.throwIfAborted();
+    if (error instanceof AuditApiError) throw error;
     throw invalid;
   } finally {
+    signal.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
 
-async function asJson<T>(resp: Response): Promise<T> {
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => "");
-    let detail = text;
-    try {
-      const parsed = JSON.parse(text) as { detail?: string };
-      if (parsed && typeof parsed.detail === "string") detail = parsed.detail;
-    } catch {
-      // not JSON; keep the raw text
-    }
-    throw new AuditApiError(resp.status, detail || `HTTP ${resp.status}`);
+function httpError(status: number, text: string) {
+  let detail = text;
+  try {
+    const parsed = JSON.parse(text) as { detail?: string };
+    if (parsed && typeof parsed.detail === "string") detail = parsed.detail;
+  } catch {
+    // not JSON; keep the raw text
   }
+  return new AuditApiError(status, detail || `HTTP ${status}`);
+}
+
+async function asJson<T>(resp: Response): Promise<T> {
+  if (!resp.ok) throw httpError(resp.status, await resp.text().catch(() => ""));
   return (await resp.json()) as T;
 }
 

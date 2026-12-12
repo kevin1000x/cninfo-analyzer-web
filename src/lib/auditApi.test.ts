@@ -211,6 +211,76 @@ describe("verify", () => {
       expect(progress).not.toHaveBeenCalled();
     });
 
+    it("accepts 32 progress messages of exactly 512 UTF-8 bytes each", async () => {
+      const message = "🧾".repeat(128);
+      respond((JSON.stringify({ progress: message }) + "\n").repeat(32) + final + "\n");
+      const progress = vi.fn();
+      await expect(verify(question, undefined, progress)).resolves.toEqual(streamed);
+      expect(progress).toHaveBeenCalledTimes(32);
+      expect(progress).toHaveBeenLastCalledWith(message);
+    });
+
+    it.each([
+      [(first + "\n").repeat(33), 32],
+      [JSON.stringify({ progress: "核".repeat(171) }) + "\n", 0],
+    ] as const)("rejects excess progress before delivering it or the report (%#)", async (lines, count) => {
+      const fetch = respond(lines + final + "\n");
+      const progress = vi.fn();
+      await expect(verify(question, undefined, progress)).rejects.toMatchObject({ status: 502 });
+      expect(progress).toHaveBeenCalledTimes(count);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    // Exercise bytes after decompression, including non-ASCII progress and
+    // report fields. A compressed Content-Length cannot bound the body.
+    const limit = 16 * 1024 * 1024;
+    function paddedResponse(stream: boolean, size: number) {
+      const head = encoder.encode(stream ? first + "\n" : "");
+      const tail = encoder.encode(final + (stream ? "\n" : ""));
+      const padding = new Uint8Array(1024 * 1024).fill(32);
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(head);
+          for (let n = size - head.length - tail.length; n > 0; n -= padding.length) {
+            c.enqueue(padding.subarray(0, n));
+          }
+          c.enqueue(tail);
+          c.close();
+        },
+      });
+      const fetch = vi.fn(async () => new Response(body, { headers: {
+        "Content-Type": stream ? "application/x-ndjson" : "application/json",
+        "Content-Length": "256",
+      } }));
+      vi.stubGlobal("fetch", fetch);
+      return fetch;
+    }
+
+    it.each([true, false])("accepts exactly 16 MiB including the final record (stream: %s)", async stream => {
+      paddedResponse(stream, limit);
+      await expect(verify(question, undefined, vi.fn())).resolves.toEqual(streamed);
+    });
+
+    it.each([true, false])("rejects even one byte over 16 MiB (stream: %s)", async stream => {
+      const fetch = paddedResponse(stream, limit + 1);
+      await expect(verify(question, undefined, vi.fn())).rejects.toMatchObject({ status: 502 });
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it.each([200, 400])("cancels an oversized record before an LF or EOF (HTTP %i)", async status => {
+      const cancel = vi.fn();
+      const chunk = new Uint8Array(1024 * 1024).fill(97);
+      respond(new ReadableStream<Uint8Array>({
+        start(c) {
+          for (let i = 0; i < 20; i++) c.enqueue(chunk);
+          c.close();
+        },
+        cancel,
+      }), status);
+      await expect(verify(question, undefined, vi.fn())).rejects.toMatchObject({ status: 502 });
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+
     it.each([
       null, "", first + "\n", first + "\n{", first + "\n" + final,
       first + "\n" + final + "\n" + final + "\n", first + "\n" + final + "\n" + second + "\n",
@@ -603,6 +673,27 @@ describe("audit request deadline", () => {
     await result;
     expect(cancelled).toHaveBeenCalledOnce();
     expect(form.signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["timeout", "user"] as const)("cancels a stalled JSON fallback (%s)", async cause => {
+    vi.useFakeTimers();
+    const form = new AbortController();
+    const cancelled = vi.fn();
+    vi.stubGlobal("fetch", async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode('{"report":')); },
+      cancel: cancelled,
+    }), { headers: { "Content-Type": "application/json" } }));
+    const pending = verify("测试", form.signal, vi.fn());
+    const result = expect(pending).rejects.toMatchObject(
+      cause === "timeout" ? { status: 504 } : { name: "AbortError" },
+    );
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(cancelled).not.toHaveBeenCalled();
+    if (cause === "user") form.abort();
+    else await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(cancelled).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 
