@@ -99,7 +99,12 @@ export function CoveragePanel({ coverage, error, onPick, onRetry }: Props) {
           清单之外的公司或年度会返回「核不了」和原因。数据未覆盖，不代表公司没有这项指标。
         </p>
         {coverage.metrics?.length && companies.length ? (
-          <MetricPicker metrics={coverage.metrics} companies={companies} onPick={onPick} />
+          <MetricPicker
+            metrics={coverage.metrics}
+            companies={companies}
+            showDefinitions={coverage.metric_details === true}
+            onPick={onPick}
+          />
         ) : null}
       </div>
     </section>

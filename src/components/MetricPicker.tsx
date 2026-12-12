@@ -1,10 +1,12 @@
 import { useId, useState } from "react";
 import { Button, Chip } from "@/components/ui";
+import { MetricExplanation } from "@/components/MetricExplanation";
 import type { byCompany, MetricDefinition } from "@/lib/auditApi";
 
 interface Props {
   metrics: MetricDefinition[];
   companies: ReturnType<typeof byCompany>;
+  showDefinitions: boolean;
   onPick(code: string, year: number, metric: string): void;
 }
 
@@ -14,7 +16,8 @@ function normalize(text: string) {
   return text.normalize("NFKC").trim().toLowerCase();
 }
 
-export function MetricPicker({ metrics, companies, onPick }: Props) {
+export function MetricPicker({ metrics, companies, showDefinitions, onPick }: Props) {
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [metricId, setMetricId] = useState("");
   const [reportKey, setReportKey] = useState("");
@@ -30,7 +33,7 @@ export function MetricPicker({ metrics, companies, onPick }: Props) {
   const report = reports.find(r => r.key === reportKey);
 
   return (
-    <details className="mt-2">
+    <details className="mt-2" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary className="w-fit cursor-pointer rounded-md py-1.5 text-[13px] font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">
         按指标提问
         <span className="ml-2 text-xs text-fg-2 tabular-nums">{metrics.length} 项定义</span>
@@ -105,6 +108,9 @@ export function MetricPicker({ metrics, companies, onPick }: Props) {
       <p id={hint} className="mt-1 text-xs leading-relaxed text-fg-2">
         能否计算取决于已核验的年报字段。填入会替换原文，点击「核一遍」后才提交。
       </p>
+      {open && showDefinitions && metric && (
+        <MetricExplanation key={`${metric.id}:${metric.version}`} metric={metric} />
+      )}
     </details>
   );
 }

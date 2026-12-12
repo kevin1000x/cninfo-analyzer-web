@@ -163,6 +163,11 @@ describe("verify", () => {
       expect(new Headers(calls[1].init.headers).get("Accept")).toBeNull();
     });
 
+    it("rejects an unsolicited stream even when the first record looks like a JSON body", async () => {
+      respond(final);
+      await expect(verify(question)).rejects.toMatchObject({ status: 502 });
+    });
+
     it("delivers a complete progress line before receiving the result, even across UTF-8 boundaries", async () => {
       let stream!: ReadableStreamDefaultController<Uint8Array>;
       const fetch = respond(new ReadableStream<Uint8Array>({ start(c) { stream = c; } }));

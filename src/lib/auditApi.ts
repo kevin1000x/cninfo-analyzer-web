@@ -42,6 +42,7 @@ export interface MetricDefinition {
 export interface Coverage {
   /** Registered definitions only. No guarantee a report contains the inputs. */
   metrics?: MetricDefinition[];
+  metric_details?: boolean;
   rows: CoverageRow[];
   counts: { real: number; synthetic: number; total: number };
   /** Server-authored. Render it verbatim — do not summarise or drop it. */
@@ -184,10 +185,7 @@ async function requestJson<T>(
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
     const resp = await fetch(BASE + path, { ...init, signal: controller.signal });
-    if (path === "/verify") {
-      return await readVerification<T>(resp, controller.signal, onProgress);
-    }
-    return await asJson<T>(resp);
+    return await readResponse<T>(resp, controller.signal, path === "/verify", onProgress);
   } catch (error) {
     // Editing or leaving the view is a silent cancellation. A timeout keeps
     // the caller's signal live so its retry controls still render.
@@ -206,27 +204,30 @@ const NDJSON = "application/x-ndjson";
 // An 8,000-byte paste can produce 4,000 verdicts (~3.54 MB) even with
 // the server's 24-check limit. Count actual decompressed bytes from fetch.
 const MAX_VERIFY_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_SINGLE_RESPONSE_BYTES = 1024 * 1024;
 // The service currently sends two short labels, each under 64 UTF-8 bytes.
 const MAX_PROGRESS_MESSAGES = 32;
 const MAX_PROGRESS_BYTES = 512;
 
 // Only complete progress records are visible immediately. Hold the single
 // result until EOF so a second result or a broken last frame cannot win.
-async function readVerification<T>(
+async function readResponse<T>(
   response: Response,
   signal: AbortSignal,
+  verifying: boolean,
   onProgress?: (message: string) => void,
 ): Promise<T> {
-  const invalid = new AuditApiError(502, "未收到完整的核查报告，请重试。");
+  const invalid = new AuditApiError(502, verifying ? "未收到完整的核查报告，请重试。" : "未收到完整响应，请重试。");
+  const limit = verifying ? MAX_VERIFY_RESPONSE_BYTES : MAX_SINGLE_RESPONSE_BYTES;
+  const type = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
   // Only 200 carries a complete report, even when a partial response ends
   // on a valid JSON or NDJSON record boundary.
-  if (response.ok && response.status !== 200) {
+  if (response.ok && (response.status !== 200 || (type === NDJSON && !onProgress))) {
     void response.body?.cancel().catch(() => {});
     throw invalid;
   }
   if (!response.body) throw response.ok ? invalid : httpError(response.status, "");
   // A legacy backend can answer the same POST once with plain JSON.
-  const type = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
   const progress = response.ok && type === NDJSON ? onProgress : undefined;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const encoder = new TextEncoder();
@@ -244,7 +245,7 @@ async function readVerification<T>(
       signal.throwIfAborted();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_VERIFY_RESPONSE_BYTES) throw invalid;
+      if (bytes > limit) throw invalid;
       const chunk = decoder.decode(value, { stream: true });
       if (!progress) {
         tail += chunk;
@@ -302,11 +303,6 @@ function httpError(status: number, text: string) {
   return new AuditApiError(status, detail || `HTTP ${status}`);
 }
 
-async function asJson<T>(resp: Response): Promise<T> {
-  if (!resp.ok) throw httpError(resp.status, await resp.text().catch(() => ""));
-  return (await resp.json()) as T;
-}
-
 function validCatalog(metrics: MetricDefinition[]) {
   const present = (s: unknown) => typeof s === "string" && !!s.trim();
   return Array.isArray(metrics) && metrics.length > 0 &&
@@ -332,6 +328,29 @@ export async function getCoverage(signal?: AbortSignal): Promise<Coverage> {
   // An optional picker must not make an older or partially upgraded service unusable.
   if (data.metrics !== undefined && !validCatalog(data.metrics)) delete data.metrics;
   return data;
+}
+
+/** Read a registered definition. This request never includes a draft or company. */
+export async function getMetricExplanation(metric: MetricDefinition, signal?: AbortSignal): Promise<string> {
+  const invalid = new AuditApiError(502, "指标口径不完整或版本已更改，请刷新覆盖清单。");
+  if (!validCatalog([metric]) || !/^[a-z][a-z0-9_]{0,127}$/.test(metric.id)) throw invalid;
+  const data = await requestJson<MetricDefinition & { page: string; page_sha256: string }>(
+    "/coverage?metric=" + metric.id, { signal },
+  );
+  const title = `${metric.name}    ${metric.id}    版本 ${metric.version}\n`;
+  if (!validCatalog([data]) || data.id !== metric.id || data.name !== metric.name ||
+      data.version !== metric.version || data.aliases.length !== metric.aliases.length ||
+      data.aliases.some((alias, i) => alias !== metric.aliases[i]) ||
+      typeof data.page !== "string" || !data.page.startsWith(title) ||
+      (metric.aliases.length && !data.page.startsWith(title + "也叫：" + metric.aliases.join("、") + "\n")) ||
+      !data.page.split("\n系统实际执行的表达式\n")[1]?.trim() || !globalThis.crypto?.subtle) throw invalid;
+  // Compare the received UTF-8 text with the server-rendered page digest.
+  // This detects corruption, but cannot authenticate the service itself.
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data.page));
+  signal?.throwIfAborted();
+  const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== data.page_sha256) throw invalid;
+  return data.page;
 }
 
 export async function ask(

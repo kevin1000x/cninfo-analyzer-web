@@ -94,6 +94,102 @@ def assert_pdf_links(report, pdf, pages):
         assert link.evaluate("a => a.getBoundingClientRect().right <= innerWidth")
 
 
+def check_metric_details(page, picker, search, metrics, button, capture, requests):
+    """A definition is fetched explicitly. It must never replace a live report."""
+    detail = "**/api/audit/coverage?metric=*"
+    load = button("查看指标口径")
+    close = button("收起指标口径")
+    original = page.get_by_label("指标口径原文")
+    copy = button("复制指标口径")
+    full = page.get_by_label("完整核查报告原文")
+    prior = full.text_content()
+    assert not requests
+    expect(load).to_be_visible(timeout=1800)
+    with page.expect_response(detail) as response:
+        load.press("Enter")
+    definition = response.value.json()
+    expected = definition["page"]
+    assert requests == [("GET", ORIGIN + "/api/audit/coverage?metric=" + metrics.input_value())]
+    expect(original).to_be_visible()
+    assert original.text_content() == expected
+    assert "总资产收益率" in expected and "系统实际执行的表达式" in expected
+    expect(close).to_have_attribute("aria-expanded", "true")
+    original.scroll_into_view_if_needed()
+    capture("metric-detail")
+    copy.press("Enter")
+    page.wait_for_function("async t => (await navigator.clipboard.readText()) === t", arg=expected)
+    with deny_copy_on_exit(page):
+        copy.click()
+    expect(original).to_be_focused()
+    assert page.evaluate("window.getSelection().getRangeAt(0).toString()") == expected
+    original.press("Escape")
+    expect(load).to_be_focused()
+    expect(original).not_to_be_attached()
+
+    # A temporary error is recoverable without editing the question.
+    page.route(detail, lambda route: route.fulfill(status=503, json={"detail": "暂不可用"}), times=1)
+    load.click()
+    expect(button("重新读取口径")).to_be_visible()
+    expect(original).not_to_be_attached()
+    # Keep the real version and digest, but split off the last lines.
+    page.route(detail, lambda route: route.fulfill(
+        json={**definition, "page": expected[:-20]}
+    ), times=1)
+    button("重新读取口径").click()
+    expect(page.get_by_text("未取得与所选指标及版本对应的完整口径。")).to_be_visible()
+    expect(original).not_to_be_attached()
+    expect(copy).not_to_be_attached()
+    button("重新读取口径").click()
+    expect(original).to_be_visible()
+    assert original.text_content() == expected
+    picker.press("Enter")
+    expect(original).not_to_be_attached()
+    picker.press("Enter")
+    expect(load).to_have_attribute("aria-expanded", "false")
+    assert len(requests) == 4
+
+    # Hold one read open at a time and observe the real fetch AbortSignal.
+    search.fill("")
+    metrics.select_option(label="总资产收益率")
+    for change in ("switch", "search", "close", "collapse"):
+        page.evaluate("""() => {
+            const original = window.fetch
+            window.fetch = (...args) => {
+                if (String(args[0]).includes('/coverage?metric=')) {
+                    window.fetch = original
+                    window.metricSignal = args[1].signal
+                }
+                return original(...args)
+            }
+        }""")
+        pending = []
+        page.route(detail, lambda route: pending.append(route), times=1)
+        with page.expect_request(detail):
+            load.press("Enter")
+        expect(page.get_by_text("正在读取指标口径…")).to_be_visible()
+        assert not page.evaluate("window.metricSignal.aborted")
+        if change == "switch":
+            metrics.select_option(label="毛利率")
+        elif change == "search":
+            search.fill("毛利率")
+            expect(load).not_to_be_attached()
+            metrics.select_option(label="毛利率")
+        elif change == "close":
+            close.press("Enter")
+        else:
+            picker.press("Enter")
+        page.wait_for_function("window.metricSignal.aborted")
+        pending[0].abort()
+        if change == "collapse":
+            picker.press("Enter")
+        expect(load).to_have_attribute("aria-expanded", "false")
+        expect(original).not_to_be_attached()
+    assert len(requests) == 8
+    assert full.text_content() == prior
+    search.fill("ｒｏａ")
+    metrics.select_option(label="总资产收益率")
+
+
 def check(browser, width, theme):
     context = browser.new_context(
         viewport={"width": width, "height": 880}, color_scheme=theme, reduced_motion="reduce",
@@ -111,6 +207,9 @@ def check(browser, width, theme):
     errors, posts = [], []
     page.on("pageerror", lambda error: errors.append(error))
     page.on("request", lambda req: posts.append(req.url) if req.method == "POST" else None)
+    metric_requests = []
+    page.on("request", lambda req: metric_requests.append((req.method, req.url))
+            if "/coverage?metric=" in req.url else None)
     page.goto(ORIGIN + "/#/audit")
     edit = page.locator("textarea")
     report = page.get_by_role("article", name="核查报告")
@@ -288,6 +387,7 @@ def check(browser, width, theme):
     companies.select_option("synthetic:900001:2023")
     expect(page.get_by_text("合成样例 · 虚构数据", exact=True)).to_be_visible()
     companies.select_option("real:600519:2023")
+    check_metric_details(page, picker, search, metrics, button, capture, metric_requests)
     expect(edit).to_have_value("900001 2023 年毛利率 50.6%")
     expect(report).to_be_visible()
     capture("catalog")
@@ -495,10 +595,26 @@ def check(browser, width, theme):
     expect(button("核一遍")).to_be_enabled()
     assert not report.count() and not errors, errors
 
+    # Catalog-only services keep the local picker but offer no detail request.
+    def catalog_only(route):
+        coverage = route.fetch().json()
+        coverage.pop("metric_details", None)
+        route.fulfill(json=coverage)
+
+    # React StrictMode can cancel and reissue the initial GET.
+    page.route("**/api/audit/coverage", catalog_only)
+    page.reload()
+    picker.press("Enter")
+    metrics.select_option(label="毛利率")
+    expect(button("查看指标口径")).not_to_be_attached()
+    assert len(metric_requests) == 8
+    page.unroute("**/api/audit/coverage", catalog_only)
+
     # Older coverage responses still offer the original company shortcuts.
     def old_coverage(route):
         coverage = route.fetch().json()
         coverage.pop("metrics", None)
+        coverage.pop("metric_details", None)
         route.fulfill(json=coverage)
 
     page.route("**/api/audit/coverage", old_coverage)
