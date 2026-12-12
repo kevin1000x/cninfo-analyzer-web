@@ -98,17 +98,33 @@ describe("verify", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const hash = "ef".repeat(32);
+  const question = "600519 2023 年资产负债率 17.98%";
+  const questionHash = "12".repeat(32);
+  function proof(asked = question, digest = questionHash, execution = hash) {
+    return [
+      "问的是什么", "    " + asked, "", "  这次执行",
+      "      这次提问的指纹", "      ↳ " + digest,
+      "      这次执行的指纹", "      ↳ " + execution,
+      "      指标名怎么定下来的", "      ↳ alias_table",
+    ].join("\n");
+  }
+  function indexed(...evidence: string[]) {
+    const rule = "=".repeat(68);
+    return "报告\n" + evidence.map((snippet, i) =>
+      `\n${rule}\n第 ${i + 1} 条的证据链\n${rule}\n${snippet}\n`).join("");
+  }
   const answer = {
+    question, question_sha256: questionHash,
     refused: false, refusal: null, value: "0.1798",
     evidence: { data_source: "annual-report:sample", execution_hash: hash },
   };
   const report = {
-    text: "600519 2023 年资产负债率 17.98%",
+    text: question,
     read_as: "STATEMENT" as const,
     claims: [{
-      text: "600519 2023 年资产负债率 17.98%", verdict: "CONSISTENT",
+      text: question, verdict: "CONSISTENT",
       verdict_meaning: "数值一致", reason: "一致", inherited: null,
-      answer,
+      asked: question, answer,
     }],
     counts: {
       CONSISTENT: 1,
@@ -136,7 +152,7 @@ describe("verify", () => {
   it("returns the server-rendered page verbatim", async () => {
     const page = "我把这段话读成：待核声明\n\n拆出 1 条，逐条判定：";
     stubFetch(200, { report, page });
-    const got = await verify("x");
+    const got = await verify(report.text);
     // Verbatim: there is exactly one human-readable contract and it is
     // server-side. Any transformation here would be a second version.
     expect(got.page).toBe(page);
@@ -152,7 +168,7 @@ describe("verify", () => {
 
   it("keeps all five verdict counts, including the zeros", async () => {
     stubFetch(200, { report, page: "报告" });
-    const got = await verify("x");
+    const got = await verify(report.text);
     // A missing key and a zero are not the same thing to a reader.
     expect(Object.keys(got.report.counts).sort()).toEqual([
       "AMBIGUOUS_BASIS",
@@ -164,19 +180,117 @@ describe("verify", () => {
   });
 
   it("keeps evidence verbatim by original claim index, and supports older servers", async () => {
-    const snippet = `  证据 1 ${hash}\n`;
-    const page = "报告\n" + snippet;
+    const snippet = proof();
+    const page = indexed(snippet);
     stubFetch(200, { report, page, evidence: [snippet] });
-    expect((await verify("x")).evidence).toEqual([snippet]);
+    expect((await verify(report.text)).evidence).toEqual([snippet]);
     stubFetch(200, { report, page });
-    expect((await verify("x")).evidence).toBeUndefined();
+    expect((await verify(report.text)).evidence).toBeUndefined();
+  });
+
+  it("rejects a response for another paste, including from an older service", async () => {
+    stubFetch(200, { report, page: "报告" });
+    await expect(verify("600519 2023 年资产负债率 60%")).rejects.toMatchObject({ status: 502 });
+    // The pre-index service flattened line breaks. The new service keeps
+    // them, since a line break can reset the scope or split claims.
+    const wrapped = question.replace(" ", "\n");
+    await expect(verify(wrapped)).resolves.toHaveProperty("page", "报告");
+    stubFetch(200, { report, page: proof(), evidence: [proof()] });
+    await expect(verify(wrapped)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("does not send BOM-only lines to older services or reduce the byte count", async () => {
+    const raw = "\uFEFF\n" + report.text;
+    const calls = stubFetch(200, { report, page: "报告" });
+    await verify(raw);
+    const sent = JSON.parse(String(calls[0].init.body)).text;
+    expect(sent).not.toContain("\uFEFF");
+    expect(sent.trim()).toBe(report.text);
+    expect(new TextEncoder().encode(sent)).toHaveLength(new TextEncoder().encode(raw).length);
+  });
+
+  it("allows Python line boundaries and whitespace around pasted text", async () => {
+    const raw = "\uFEFF\t 600519\u3000 \r\n 2023 年资产负债率\x1f17.98% ";
+    const text = "600519\n2023 年资产负债率 17.98%";
+    stubFetch(200, { report: { ...report, text }, page: "报告" });
+    for (const separator of ["\r\n", "\x1c", "\x85", "\u2028", "\u2029"]) {
+      await expect(verify(raw.replace("\r\n", separator))).resolves.toHaveProperty("report.text", text);
+    }
+  });
+
+  it("checks each question independently even when two claims use the same calculation", async () => {
+    const other = question.replace("17.98%", "60%");
+    const otherHash = "34".repeat(32);
+    const second = {
+      ...report.claims[0], text: other, asked: other, verdict: "INCONSISTENT",
+      answer: { ...answer, question: other, question_sha256: otherHash },
+    };
+    const pair = {
+      ...report, claims: [...report.claims, second], text: question + "，" + other,
+      counts: { ...report.counts, INCONSISTENT: 1 },
+    };
+    const evidence = [proof(), proof(other, otherHash)];
+    const page = indexed(...evidence);
+    stubFetch(200, { report: pair, page, evidence });
+    expect((await verify(pair.text)).evidence).toEqual(evidence);
+    for (const response of [
+      { report: { ...pair, claims: pair.claims.toReversed() }, page, evidence },
+      { report: pair, page, evidence: [hash, hash] },
+      { report: pair, page: evidence.toReversed().join("\n\n"), evidence },
+    ]) {
+      stubFetch(200, response);
+      const result = await verify(pair.text);
+      expect(result.evidence).toBeUndefined();
+      expect(result.page).toBe(response.page);
+    }
+  });
+
+  it.each([
+    proof(question, questionHash + "a"), proof(question, questionHash, "0" + hash),
+    proof(question, hash, questionHash), proof(question, "extra", hash) + "\n" + questionHash,
+  ])("requires complete digests in the right positions (%#)", async snippet => {
+    stubFetch(200, { report, page: indexed(snippet), evidence: [snippet] });
+    expect((await verify(question)).evidence).toBeUndefined();
+  });
+
+  it("does not attach a proof from another question or a spurious inherited context", async () => {
+    const first = report.claims[0];
+    const detail = proof();
+    for (const claim of [
+      { ...first, asked: "其他问题" },
+      { ...first, text: "其他声明" },
+      { ...first, answer: { ...answer, question: "不同的提问" } },
+      { ...first, answer: { ...answer, question_sha256: undefined } },
+    ]) {
+      stubFetch(200, { report: { ...report, claims: [claim] }, page: indexed(detail), evidence: [detail] });
+      expect((await verify(question)).evidence).toBeUndefined();
+    }
+  });
+
+  it("honours inherited and wrapped text and a refusal's original evidence", async () => {
+    const text = "毛利率（\n未限定）12%";
+    const asked = "600519 2023年 " + text;
+    const detail = proof(asked.replace("\n", " "));
+    const body = single("NOT_COVERED", {
+      ...refused, question: asked.replace("\n", " "), question_sha256: questionHash,
+      evidence: { execution_hash: hash },
+    });
+    const claim = { ...body.claims[0], asked, inherited: "主体与期间", text };
+    const paste = question + "，" + text;
+    const pair = {
+      ...body, text: paste, claims: [report.claims[0], claim],
+      counts: { ...body.counts, CONSISTENT: 1 },
+    };
+    const evidence = [proof(), detail];
+    stubFetch(200, { report: pair, page: indexed(...evidence), evidence });
+    expect((await verify(paste)).evidence).toEqual(evidence);
   });
 
   it.each([null, [null], [], ["串条"], ["证据", "多余"], [123]].map(evidence => ({ evidence })))(
     "falls back to the complete original when the evidence index is invalid (%#)",
     async ({ evidence }) => {
       stubFetch(200, { report, page: "证据", evidence });
-      const result = await verify("x");
+      const result = await verify(report.text);
       expect(result.page).toBe("证据");
       expect(result.evidence).toBeUndefined();
     },
@@ -196,16 +310,16 @@ describe("verify", () => {
     { page: "报告", report: { ...report, counts: { ...report.counts, CONSISTENT: 2 } } },
   ])("does not trust incomplete verification response (%#)", async body => {
     stubFetch(200, body);
-    await expect(verify("x")).rejects.toThrow("核查报告");
+    await expect(verify(report.text)).rejects.toThrow("核查报告");
   });
 
   it("does not mistake a summary mention for the original evidence of that claim", async () => {
-    const detail = `依据 ${hash}`;
-    const page = "报告摘要\n" + detail;
+    const detail = proof();
+    const page = "报告摘要\n" + indexed(detail);
     stubFetch(200, { report, page, evidence: ["报告摘要"] });
-    expect((await verify("x")).evidence).toBeUndefined();
+    expect((await verify(report.text)).evidence).toBeUndefined();
     stubFetch(200, { report, page, evidence: [detail] });
-    expect((await verify("x")).evidence).toEqual([detail]);
+    expect((await verify(report.text)).evidence).toEqual([detail]);
   });
 
   function single(verdict: keyof typeof report.counts, value: unknown) {
@@ -222,9 +336,9 @@ describe("verify", () => {
     "never shows %s for a refused answer",
     async verdict => {
       stubFetch(200, { report: single(verdict, refused), page: "拒答" });
-      await expect(verify("x")).rejects.toMatchObject({ status: 502 });
+      await expect(verify(report.text)).rejects.toMatchObject({ status: 502 });
       stubFetch(200, { report: single(verdict, answer), page: "报告" });
-      await expect(verify("x")).resolves.toHaveProperty("page", "报告");
+      await expect(verify(report.text)).resolves.toHaveProperty("page", "报告");
     },
   );
 
@@ -239,27 +353,60 @@ describe("verify", () => {
   ])("requires a computed value and its source and hash (%#)", async override => {
     const invalid = single("CONSISTENT", { ...answer, ...override });
     stubFetch(200, { report: invalid, page: "报告" });
-    await expect(verify("x")).rejects.toMatchObject({ status: 502 });
+    await expect(verify(report.text)).rejects.toMatchObject({ status: 502 });
   });
 
   it("keeps uncheckable and uncovered cases distinct from computed comparisons", async () => {
     for (const item of [refused, null, { ...answer, value: "-1.234E-27" }]) {
       stubFetch(200, { report: single("NOT_COVERED", item), page: "核不了" });
-      await expect(verify("x")).resolves.toHaveProperty("page", "核不了");
+      await expect(verify(report.text)).resolves.toHaveProperty("page", "核不了");
     }
     stubFetch(200, { report: single("NOT_CHECKABLE", answer), page: "报告" });
-    await expect(verify("x")).rejects.toMatchObject({ status: 502 });
+    await expect(verify(report.text)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("keeps copied evidence complete and under its own numbered heading", async () => {
+    const evidence = [proof()];
+    const page = indexed(...evidence);
+    for (const response of [
+      { page, evidence: [proof().slice(0, proof().indexOf("      指标名"))] },
+      { page: page.replace("第 1 条", "第 2 条"), evidence },
+      { page: page.replace("第 1 条", "第 2 条") + proof(), evidence },
+    ]) {
+      stubFetch(200, { report, ...response });
+      const result = await verify(report.text);
+      expect(result.page).toBe(response.page);
+      expect(result.evidence).toBeUndefined();
+    }
+  });
+
+  it("checks the actual question and both fingerprints on single answers", async () => {
+    const single = {
+      ...report, read_as: "QUESTION", answer, claims: [],
+      counts: { ...report.counts, CONSISTENT: 0 },
+    };
+    const page = "报告\n" + proof();
+    stubFetch(200, { report: single, evidence: [], page });
+    await expect(verify(question)).resolves.toHaveProperty("page", page);
+    for (const response of [
+      { report: { ...single, answer: { ...answer, question: "另一个问题" } }, page },
+      { report: single, page: proof(question, hash) },
+      { report: single, page: proof(question, questionHash, questionHash) },
+    ]) {
+      stubFetch(200, response);
+      await expect(verify(question)).rejects.toMatchObject({ status: 502 });
+    }
   });
 
   it("accepts a refused question but rejects a computed result without provenance", async () => {
-    const question = {
-      ...report, read_as: "QUESTION", answer: refused, claims: [],
+    const questionReport = {
+      ...report, read_as: "QUESTION", answer: { ...answer, ...refused, evidence: { execution_hash: hash } }, claims: [],
       counts: { ...report.counts, CONSISTENT: 0 },
     };
-    stubFetch(200, { report: question, page: "不在范围内" });
-    await expect(verify("x")).resolves.toHaveProperty("page", "不在范围内");
-    stubFetch(200, { report: { ...question, answer: { ...answer, evidence: {} } }, page: "报告" });
-    await expect(verify("x")).rejects.toMatchObject({ status: 502 });
+    stubFetch(200, { report: questionReport, page: proof() });
+    await expect(verify(report.text)).resolves.toHaveProperty("page", proof());
+    stubFetch(200, { report: { ...questionReport, answer: { ...answer, evidence: {} } }, page: "报告" });
+    await expect(verify(report.text)).rejects.toMatchObject({ status: 502 });
   });
 
   const metric = { id: "return_on_total_assets", name: "总资产收益率", version: 2, aliases: ["ROA"] };

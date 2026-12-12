@@ -284,7 +284,8 @@ function validReport(data: VerifyResponse) {
   if (typeof report?.text !== "string" || !report.text.trim() ||
       !Array.isArray(report.claims) || !report.counts) return false;
   if (report.read_as === "QUESTION") {
-    if (report.claims.length || !report.answer || !validAnswer(report.answer)) return false;
+    if (report.claims.length || !report.answer || !validAnswer(report.answer) ||
+        !matchesAnswer(report.text, report.answer, data.page)) return false;
   } else if (report.read_as !== "STATEMENT" || !report.claims.length || report.answer !== null) {
     return false;
   }
@@ -306,21 +307,68 @@ function validReport(data: VerifyResponse) {
   return (Object.keys(counts) as Verdict[]).every(v => report.counts[v] === counts[v]);
 }
 
+// Match Python splitlines() and str.split() in agent.verify._normalize_lines.
+// Line breaks affect the interpretation of claims. JS trim() treats BOM as
+// whitespace and omits some Python separators, so use the wire rules here.
+function normalizedPaste(text: string) {
+  // eslint-disable-next-line no-control-regex
+  const breaks = /[\n\r\f\v\u001c-\u001e\u0085\u2028\u2029]/u;
+  // eslint-disable-next-line no-control-regex
+  const spaces = /[\p{White_Space}\u001f]+/u;
+  return text.split(breaks)
+    .map(line => line.split(spaces).filter(Boolean).join(" "))
+    .filter(Boolean).join("\n");
+}
+
+function matchesPaste(text: string, { report, evidence }: VerifyResponse) {
+  const echo = report.text;
+  const original = normalizedPaste(text);
+  return original === echo ||
+    // The original service, predating indexed evidence, flattened all lines.
+    (evidence === undefined && original.replaceAll("\n", " ") === echo);
+}
+
+// The calculation hash is shared by claims about the same metric, company
+// and year. Match each digest only on its own appendix line, never on text
+// echoed from the submitted question.
+function hasFingerprint(snippet: string, label: string, digest: unknown) {
+  if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) return false;
+  const heading = "\n      " + label + "\n      ↳ ";
+  const at = snippet.indexOf(heading);
+  return at >= 0 && at === snippet.lastIndexOf(heading) &&
+    snippet.startsWith(digest + "\n", at + heading.length);
+}
+
+function matchesAnswer(asked: string, answer: Answer, page: string) {
+  // Parenthetical wraps may survive in the input, while the question
+  // normalized by the backend uses one space.
+  return (answer.question === asked || answer.question === asked.replace(/[ \n]+/g, " ")) &&
+    hasFingerprint(page, "这次提问的指纹", answer.question_sha256) &&
+    hasFingerprint(page, "这次执行的指纹", answer.evidence.execution_hash);
+}
+
 function aligned(data: VerifyResponse) {
   const { evidence, page, report } = data;
   if (!Array.isArray(evidence) || evidence.length !== report.claims.length) return false;
-  // Only accept verbatim snippets in report order. Never split or rewrite the page.
-  let next = 0;
-  return evidence.every((snippet, i) => {
-    if (report.claims[i].answer === null) return snippet === null;
-    if (typeof snippet !== "string" || !snippet.trim()) return false;
-    const hash = report.claims[i].answer?.evidence.execution_hash;
-    if (hash != null && (typeof hash !== "string" || !hash || !snippet.includes(hash))) return false;
-    const at = page.indexOf(snippet, next);
-    if (at < 0) return false;
-    next = at + snippet.length;
-    return true;
-  });
+  // Verify the exact numbered suffix emitted by render_report. A substring
+  // alone could end after the hashes and omit the final result or PDF digest.
+  const rule = "=".repeat(68);
+  let end = page.length;
+  for (let i = evidence.length - 1; i >= 0; --i) {
+    const snippet = evidence[i];
+    const { answer, asked, inherited, text } = report.claims[i];
+    if (answer === null) {
+      if (snippet !== null) return false;
+      continue;
+    }
+    if (typeof snippet !== "string" || !snippet.startsWith("问的是什么\n")) return false;
+    if (typeof asked !== "string" || !(inherited ? asked.endsWith(text) : asked === text) ||
+        !matchesAnswer(asked, answer, snippet)) return false;
+    const section = `\n${rule}\n第 ${i + 1} 条的证据链\n${rule}\n${snippet}\n`;
+    if (!page.endsWith(section, end)) return false;
+    end -= section.length;
+  }
+  return true;
 }
 
 /**
@@ -337,6 +385,10 @@ export async function verify(
   text: string,
   signal?: AbortSignal,
 ): Promise<VerifyResponse> {
+  // Python and JS disagree about whether a pasted BOM is whitespace.
+  // Use a three-byte space on the wire so old services never create a BOM-only
+  // claim. This preserves number boundaries, the byte limit, and the local draft.
+  const wireText = text.replaceAll("\uFEFF", "\u3000");
   const data = await requestJson<VerifyResponse>("/verify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -344,10 +396,10 @@ export async function verify(
     // A pasted CONCLUSION is a claim to be judged; a pasted STATEMENT OF
     // ACCOUNTS would be the user's own financial data, and accepting it would
     // remove the compliance premise the whole project rests on (`D-010`).
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text: wireText }),
     signal,
   });
-  if (!validReport(data)) {
+  if (!validReport(data) || !matchesPaste(wireText, data)) {
     throw new AuditApiError(502, "核查报告不完整，请重试。");
   }
   if (data.evidence !== undefined && !aligned(data)) delete data.evidence;
