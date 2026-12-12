@@ -242,6 +242,9 @@ function Report({ result, text }: { result: VerifyResponse; text: string }) {
           ref={page}
           tabIndex={0}
           aria-label="完整核查报告原文"
+          style={result.page.length > 50_000
+            ? { contentVisibility: "auto", containIntrinsicSize: "auto 32rem" }
+            : undefined}
           className="log-scroll mt-2.5 max-h-[32rem] overflow-auto rounded-md border border-border bg-surface-2 p-3 font-mono text-xs leading-[1.75] whitespace-pre-wrap text-fg-2 wrap-anywhere focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:outline-none"
         >
           {result.page}

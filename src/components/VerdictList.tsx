@@ -40,16 +40,35 @@ interface VerdictListProps {
   evidence?: (string | null)[];
 }
 
+const PAGE_SIZE = 24;
+
 export function VerdictList({ report, evidence }: VerdictListProps) {
+  const pager = useRef<HTMLElement>(null);
+  const pageSelect = useRef<HTMLSelectElement>(null);
   const [view, setView] = useState({
     report,
     revision: 0,
     filter: null as Verdict | null,
+    page: 1,
   });
   // Re-checking the same text still gives us a new report. Reset the filter
   // and re-key native disclosures together, before showing any of its rows.
   if (view.report !== report) {
-    setView({ report, revision: view.revision + 1, filter: null });
+    setView({ report, revision: view.revision + 1, filter: null, page: 1 });
+  }
+
+  // Keep the original indices. The text byte limit can still accommodate
+  // thousands of short statements, including ones with no evidence.
+  const indices = report.claims.flatMap((claim, index) =>
+    !view.filter || claim.verdict === view.filter ? [index] : [],
+  );
+  const pageCount = Math.ceil(indices.length / PAGE_SIZE);
+  const start = (view.page - 1) * PAGE_SIZE;
+  const visible = indices.slice(start, start + PAGE_SIZE);
+  function step(page: number) {
+    // A disabled button drops keyboard focus on the first/last page.
+    if (page === 1 || page === pageCount) pageSelect.current?.focus({ preventScroll: true });
+    setView({ ...view, page });
   }
 
   // A missing slot could shift every subsequent page onto the wrong claim.
@@ -71,7 +90,7 @@ export function VerdictList({ report, evidence }: VerdictListProps) {
               size="sm"
               aria-pressed={selected}
               disabled={!!v && !total}
-              onClick={() => setView({ ...view, filter: v })}
+              onClick={() => setView({ ...view, filter: v, page: 1 })}
               className={
                 selected
                   ? "border-accent bg-accent-soft text-accent underline decoration-2 underline-offset-4"
@@ -85,19 +104,47 @@ export function VerdictList({ report, evidence }: VerdictListProps) {
         })}
       </div>
 
+      {pageCount > 1 && (
+        <nav ref={pager} tabIndex={-1} aria-label="声明分页"
+          className="flex scroll-mt-20 flex-wrap items-center justify-between gap-2 border-t border-border pt-3 focus-visible:outline-accent">
+          <span role="status" className="text-xs text-fg-2 tabular-nums">
+            当前显示 {start + 1}–{start + visible.length} / {indices.length} 条
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button type="button" size="sm" className="h-9" disabled={view.page === 1}
+              onClick={() => step(view.page - 1)}>上一页</Button>
+            <select ref={pageSelect} aria-label="选择声明页码" value={view.page}
+              className="h-9 rounded-md border border-border bg-surface px-2 text-xs text-fg tabular-nums focus-visible:outline-accent"
+              onChange={e => setView({ ...view, page: Number(e.currentTarget.value) })}>
+              {Array.from({ length: pageCount }, (_, i) =>
+                <option key={i} value={i + 1}>第 {i + 1} 页</option>
+              )}
+            </select>
+            <Button type="button" size="sm" className="h-9" disabled={view.page === pageCount}
+              onClick={() => step(view.page + 1)}>下一页</Button>
+          </div>
+        </nav>
+      )}
       <ol className="flex min-w-0 flex-col gap-2.5">
-        {/* Both the ordinal and the evidence use the pre-filter index. */}
-        {report.claims.map((claim, i) =>
-          !view.filter || claim.verdict === view.filter ? (
-            <ClaimRow
-              key={`${view.revision}-${i}`}
-              index={i + 1}
-              claim={claim}
-              evidence={pages?.[i]}
-            />
-          ) : null,
-        )}
+        {visible.map(i => (
+          <ClaimRow
+            key={`${view.revision}-${i}`}
+            index={i + 1}
+            claim={report.claims[i]}
+            evidence={pages?.[i]}
+          />
+        ))}
       </ol>
+      {pageCount > 1 && (
+        <Button type="button" size="sm" className="h-9 self-start"
+          onClick={() => {
+            if (view.page < pageCount) setView({ ...view, page: view.page + 1 });
+            pager.current?.focus({ preventScroll: true });
+            pager.current?.scrollIntoView({ block: "start" });
+          }}>
+          {view.page < pageCount ? "继续到下一页" : "返回分页栏"}
+        </Button>
+      )}
     </div>
   );
 }
