@@ -1,6 +1,7 @@
 """Optional end-to-end check against a local finaudit-agent checkout, with models off."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import socket
@@ -148,9 +149,27 @@ def check(browser, width, theme):
 
     button("五态示例").click()
     expect(report).not_to_be_attached()
+    # Chromium can discard streamed bodies from its network inspector. Tee
+    # this one real response without replaying the verification request.
+    page.evaluate("""() => {
+        const original = window.fetch
+        window.fetch = async (...args) => {
+            const response = await original(...args)
+            if (response.url.endsWith('/verify')) {
+                window.fetch = original
+                window.framesText = response.clone().text()
+            }
+            return response
+        }
+    }""")
     with page.expect_response("**/api/audit/verify") as api:
         button("核一遍").click()
-    result = api.value.json()
+    assert api.value.request.headers.get("accept") == "application/x-ndjson"
+    assert api.value.headers["content-type"].split(";")[0] == "application/x-ndjson"
+    page.wait_for_function("window.framesText !== undefined")
+    first, second, result = map(json.loads, page.evaluate("window.framesText").splitlines())
+    assert "输入已校验" in first["progress"]
+    assert "正在生成证据页" in second["progress"]
     report.wait_for()
     assert result["page"] == full.text_content()
     assert report.locator("li").count() == 5
@@ -381,6 +400,39 @@ def check(browser, width, theme):
         assert not report.count()
         button("重新核查").click()
         report.wait_for()
+
+    # Hold a genuine response between stages. Fast local servers normally
+    # deliver all three records in one paint.
+    page.evaluate(r"""first => {
+        const original = window.fetch
+        window.fetch = (...args) => {
+            if (!String(args[0]).endsWith('/verify')) return original(...args)
+            window.fetch = original
+            return Promise.resolve(new Response(new ReadableStream({
+                start(controller) {
+                    window.writeFrame = frame => controller.enqueue(
+                        new TextEncoder().encode(JSON.stringify(frame) + '\n'))
+                    window.writeFrame(first)
+                },
+                cancel() { window.cancelledStream = true },
+            }), {headers: {'Content-Type': 'application/x-ndjson'}}))
+        }
+    }""", first)
+    button("核一遍").click()
+    notice = page.get_by_role("status").filter(has_text=first["progress"])
+    expect(notice).to_be_visible()
+    expect(report).not_to_be_attached()
+    page.evaluate("message => window.writeFrame(message)", second)
+    notice = page.get_by_role("status").filter(has_text=second["progress"])
+    expect(notice).to_be_visible()
+    expect(notice).to_be_in_viewport(ratio=1, timeout=1500)
+    capture("progress")
+    page.evaluate("data => window.writeFrame(data)", result)
+    expect(report).not_to_be_attached()
+    edit.fill("取消读取尚未结束的核查")
+    page.wait_for_function("window.cancelledStream")
+    expect(notice).not_to_be_visible()
+    expect(report).not_to_be_attached()
 
     # An in-flight reply must never replace a new draft.
     pending = []

@@ -73,6 +73,134 @@ describe("Pages audit proxy", () => {
     expect(headers.has("transfer-encoding")).toBe(false);
   });
 
+  const ndjson = "application/x-ndjson";
+
+  it("delivers verification progress before upstream EOF and limits response headers", async () => {
+    const encoder = new TextEncoder();
+    const first = encoder.encode('{"progress":"正在核对口径。"}\n');
+    const last = encoder.encode('{"page":"最终报告"}\n');
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+        controller.enqueue(first);
+        // Leave the report pending until the caller has read the first frame.
+      },
+    });
+    upstream.mockResolvedValueOnce(new Response(stream, {
+      headers: {
+        "Content-Type": "Application/X-NDJSON; charset=UTF-8",
+        "Cache-Control": "public",
+        "Set-Cookie": "unexpected=secret",
+        "Authorization": "Bearer platform-secret",
+        "X-Finaudit-Token": "service-secret",
+        "X-Upstream": "https://upstream.invalid",
+      },
+    }));
+    const config = { ...env, AUDIT_PLATFORM_TOKEN: "platform-secret" };
+    const result = await call("verify", post('{"text":"茅台"}', {
+      Accept: "Application/X-NDJSON",
+      Cookie: "session=private",
+      Authorization: "Bearer client",
+      "X-Finaudit-Token": "client",
+    }), config);
+    expect(result.status).toBe(200);
+    expect(Object.fromEntries(result.headers)).toEqual({
+      "content-type": ndjson + "; charset=utf-8",
+      "cache-control": "no-store, no-transform",
+      "x-content-type-options": "nosniff",
+    });
+    const reader = result.body!.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: first });
+    source.enqueue(last);
+    source.close();
+    expect(await reader.read()).toEqual({ done: false, value: last });
+    expect((await reader.read()).done).toBe(true);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const sent = new Headers(upstream.mock.calls[0][1]?.headers);
+    expect(sent.get("Accept")).toBe(ndjson);
+    expect(sent.get("Authorization")).toBe("Bearer platform-secret");
+    expect(sent.get("X-Finaudit-Token")).toBe("service-secret");
+    expect(sent.has("Cookie")).toBe(false);
+  });
+
+  it("aborts the in-flight fetch if the client leaves before upstream headers", async () => {
+    const client = new AbortController();
+    upstream.mockImplementationOnce(async (_, init) => {
+      client.abort(new Error("secret"));
+      init?.signal?.throwIfAborted();
+      return Response.json({ page: "late result" });
+    });
+    const result = await call("verify", { ...post("{}", { Accept: ndjson }), signal: client.signal });
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(upstream.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await expectError(result, 502);
+  });
+
+  it("propagates reader cancellation without retrying the request", async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream({ cancel });
+    upstream.mockResolvedValueOnce(new Response(stream, { headers: { "Content-Type": ndjson } }));
+    const result = await call("verify", post("{}", { Accept: ndjson }));
+    await result.body!.cancel();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([200, 400])("accepts the same JSON response from an older service (%i)", async status => {
+    const data = status === 200 ? { page: "原文" } : { detail: "text 太长" };
+    upstream.mockResolvedValueOnce(Response.json(data, { status }));
+    const result = await call("verify", post("{}", { Accept: ndjson }));
+    expect(result.status).toBe(status);
+    expect(await result.json()).toEqual(data);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(new Headers(upstream.mock.calls[0][1]?.headers).get("Accept")).toBe(ndjson);
+  });
+
+  it.each([
+    ["coverage", ndjson], ["answer", ndjson], ["verify", "*/*"],
+    ["verify", "application/json"], ["verify", ndjson + ";q=0"],
+  ])("requires explicit negotiation on POST verify (%s, %s)", async (path, accept) => {
+    const headers = { Accept: accept };
+    upstream.mockResolvedValueOnce(new Response("secret", { headers: { "Content-Type": ndjson } }));
+    await expectError(await call(path, path === "coverage" ? { headers } : post("{}", headers)), 502);
+    expect(new Headers(upstream.mock.calls[0][1]?.headers).get("Accept")).toBe("application/json");
+  });
+
+  it.each([201, 302, 403, 503])("does not stream an unexpected upstream status (%i)", async status => {
+    upstream.mockResolvedValueOnce(new Response("secret", { status, headers: { "Content-Type": ndjson } }));
+    await expectError(await call("verify", post("{}", { Accept: ndjson })), status >= 500 ? status : 502);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["verify", ndjson, 206],
+    ["verify", "application/json", 202],
+    ["answer", "application/json", 201],
+    ["coverage", "application/json", 206],
+  ] as const)("rejects incomplete JSON responses on %s (%s, %i)", async (path, accept, status) => {
+    const headers = { Accept: accept };
+    upstream.mockResolvedValueOnce(Response.json({ page: "secret" }, { status }));
+    await expectError(await call(path, path === "coverage" ? { headers } : post("{}", headers)), 502);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a refused upstream stream without waiting for its final frame", async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream({ cancel });
+    upstream.mockResolvedValueOnce(new Response(stream, {
+      status: 503,
+      headers: { "Content-Type": ndjson },
+    }));
+    await expectError(await call("verify", post("{}", { Accept: ndjson })), 503);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a negotiated response that has no stream", async () => {
+    upstream.mockResolvedValueOnce(new Response(null, { headers: { "Content-Type": ndjson } }));
+    await expectError(await call("verify", post("{}", { Accept: ndjson })), 502);
+  });
+
   it("uses the service token on both headers for a public host and sends no GET body", async () => {
     upstream.mockResolvedValueOnce(Response.json({ rows: [], notice: "暂无数据" }));
     const result = await call("coverage", { method: "GET" });

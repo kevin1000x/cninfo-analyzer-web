@@ -136,6 +136,114 @@ describe("verify", () => {
     answer: null,
   };
 
+  describe("optional verification progress", () => {
+    const streamed = { report, page: indexed(proof()), evidence: [proof()] };
+    const final = JSON.stringify(streamed);
+    const first = JSON.stringify({ progress: "正在核查。🧾" });
+    const second = JSON.stringify({ progress: "正在生成报告。" });
+    const encoder = new TextEncoder();
+    const headers = { "Content-Type": "Application/X-NDJSON; charset=utf-8" };
+
+    function respond(body: BodyInit | null, status = 200) {
+      const fetch = vi.fn(async () => new Response(body, { headers, status }));
+      vi.stubGlobal("fetch", fetch);
+      return fetch;
+    }
+
+    it("requests progress only with a listener and accepts one legacy response without resubmission", async () => {
+      const calls = stubFetch(200, streamed);
+      const progress = vi.fn();
+      await expect(verify(question, undefined, progress)).resolves.toEqual(streamed);
+      expect(progress).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].url).toBe("/api/audit/verify");
+      expect(new Headers(calls[0].init.headers).get("Accept")).toBe("application/x-ndjson");
+      expect(JSON.parse(String(calls[0].init.body))).toEqual({ text: question });
+      await expect(verify(question)).resolves.toEqual(streamed);
+      expect(new Headers(calls[1].init.headers).get("Accept")).toBeNull();
+    });
+
+    it("delivers a complete progress line before receiving the result, even across UTF-8 boundaries", async () => {
+      let stream!: ReadableStreamDefaultController<Uint8Array>;
+      const fetch = respond(new ReadableStream<Uint8Array>({ start(c) { stream = c; } }));
+      const progress = vi.fn();
+      const request = verify(question, undefined, progress);
+      for (const byte of encoder.encode(first + "\r\n")) stream.enqueue(Uint8Array.of(byte));
+      try {
+        await vi.waitFor(() => expect(progress).toHaveBeenCalledWith("正在核查。🧾"));
+      } finally {
+        stream.enqueue(encoder.encode(second + "\n" + final.slice(0, 11)));
+        stream.enqueue(encoder.encode(final.slice(11) + "\n"));
+        stream.close();
+        await expect(request).resolves.toEqual(streamed);
+      }
+      expect(progress.mock.calls).toEqual([["正在核查。🧾"], ["正在生成报告。"]]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([201, 206])("cancels HTTP %i without accepting a complete-looking result", async status => {
+      const cancel = vi.fn();
+      const fetch = respond(new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(encoder.encode(final + "\n"));
+          c.close();
+        },
+        cancel,
+      }), status);
+      const progress = vi.fn();
+      await expect(verify(question, undefined, progress)).rejects.toMatchObject({ status: 502 });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(progress).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])("rejects partial JSON even with a complete report (progress requested: %s)", async requested => {
+      const calls = stubFetch(206, streamed);
+      await expect(verify(question, undefined, requested ? vi.fn() : undefined)).rejects.toMatchObject({ status: 502 });
+      expect(calls).toHaveLength(1);
+    });
+
+    it("preserves HTTP errors even if a proxy labels them as streams", async () => {
+      const fetch = respond(JSON.stringify({ detail: "输入过长" }), 400);
+      const progress = vi.fn();
+      await expect(verify(question, undefined, progress)).rejects.toMatchObject({ status: 400, message: "输入过长" });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(progress).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      null, "", first + "\n", first + "\n{", first + "\n" + final,
+      first + "\n" + final + "\n" + final + "\n", first + "\n" + final + "\n" + second + "\n",
+      "{\"progress\":0}\n" + final + "\n", "{\"progress\":\" \"}\n" + final + "\n",
+      JSON.stringify({ ...streamed, progress: "错误" }) + "\n",
+      first + "\n" + JSON.stringify({ page: "空报告" }) + "\n",
+      first + "\n" + JSON.stringify({ report: { ...report, text: "另一段" }, page: "旧报告" }) + "\n",
+      // Without fatal UTF-8 decoding a corrupt progress record would still be displayed.
+      Uint8Array.from([...encoder.encode('{"progress":"'), 0xff, ...encoder.encode('"}\n' + final + "\n")]),
+    ])("fails closed on broken frames and missing or conflicting results (%#)", async body => {
+      const fetch = respond(body);
+      const progress = vi.fn();
+      await expect(verify(question, undefined, progress)).rejects.toMatchObject({ status: 502 });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(progress.mock.calls.every(([message]) => message === "正在核查。🧾")).toBe(true);
+    });
+
+    it("applies the same evidence alignment checks as a legacy response", async () => {
+      respond(first + "\n" + JSON.stringify({ ...streamed, evidence: ["串条"] }) + "\n");
+      const data = await verify(question, undefined, vi.fn());
+      expect(data.page).toBe(streamed.page);
+      expect(data.evidence).toBeUndefined();
+    });
+
+    it("does not publish buffered progress or a result after the user cancels", async () => {
+      const form = new AbortController();
+      const progress = vi.fn(() => form.abort());
+      respond([first, second, final, ""].join("\n"));
+      await expect(verify(question, form.signal, progress)).rejects.toMatchObject({ name: "AbortError" });
+      expect(progress).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("posts exactly one field, named text", async () => {
     const calls = stubFetch(200, { report, page: "我把这段话读成：待核声明" });
     await verify("600519 2023 年资产负债率 17.98%");
@@ -472,6 +580,28 @@ describe("audit request deadline", () => {
     );
     await vi.advanceTimersByTimeAsync(30_000);
     await Promise.all(expected);
+    expect(form.signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("includes a stalled progress stream in the existing 30-second deadline", async () => {
+    vi.useFakeTimers();
+    const form = new AbortController();
+    const cancelled = vi.fn();
+    const progress = vi.fn();
+    vi.stubGlobal("fetch", async () => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('{"progress":"正在核查。"}\n'));
+      },
+      cancel: cancelled,
+    }), { headers: { "Content-Type": "application/x-ndjson" } }));
+    const pending = verify("测试", form.signal, progress);
+    const result = expect(pending).rejects.toMatchObject({ status: 504 });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(progress).toHaveBeenCalledWith("正在核查。");
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(cancelled).toHaveBeenCalledOnce();
     expect(form.signal.aborted).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });

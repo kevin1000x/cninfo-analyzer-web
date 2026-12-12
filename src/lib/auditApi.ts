@@ -5,8 +5,8 @@
 //
 //   /api/proxy/*  → cninfo FastAPI. Stateful job runner, single job at a
 //                   time, returns 429 on concurrency, streams SSE.
-//   /api/audit/*  → finaudit. Stateless request/response, no jobs, no
-//                   streaming, no shared state between requests.
+//   /api/audit/*  → finaudit. Stateless verification with optional NDJSON
+//                   progress, no jobs or shared state between requests.
 //
 // Keeping them on separate routes (and separate Pages secrets) is deliberate:
 // one is a long-running batch pipeline, the other must stay stateless — and
@@ -171,7 +171,11 @@ export class AuditApiError extends Error {
 
 // Include the response body in the deadline. A cold service may need time to
 // start, but a stalled response must leave the form available for a retry.
-async function requestJson<T>(path: string, init: RequestInit): Promise<T> {
+async function requestJson<T>(
+  path: string,
+  init: RequestInit,
+  onProgress?: (message: string) => void,
+): Promise<T> {
   const { signal } = init;
   signal?.throwIfAborted();
   const controller = new AbortController();
@@ -180,6 +184,18 @@ async function requestJson<T>(path: string, init: RequestInit): Promise<T> {
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
     const resp = await fetch(BASE + path, { ...init, signal: controller.signal });
+    // Only 200 carries a complete verification report, even if a partial
+    // response happens to end on a valid JSON or NDJSON record boundary.
+    if (path === "/verify" && resp.ok && resp.status !== 200) {
+      void resp.body?.cancel().catch(() => {});
+      throw new AuditApiError(502, "未收到完整的核查报告，请重试。");
+    }
+    // A legacy backend can answer the same request once with plain JSON.
+    // A progress stream never causes the original POST to be retried.
+    const type = resp.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+    if (resp.status === 200 && onProgress && type === NDJSON) {
+      return await readProgress<T>(resp, controller.signal, onProgress);
+    }
     return await asJson<T>(resp);
   } catch (error) {
     // Editing or leaving the view is a silent cancellation. A timeout keeps
@@ -192,6 +208,58 @@ async function requestJson<T>(path: string, init: RequestInit): Promise<T> {
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
+  }
+}
+
+const NDJSON = "application/x-ndjson";
+
+// Only complete progress records are visible immediately. Hold the single
+// result until EOF so a second result or a broken last frame cannot win.
+async function readProgress<T>(
+  response: Response,
+  signal: AbortSignal,
+  onProgress: (message: string) => void,
+): Promise<T> {
+  const invalid = new AuditApiError(502, "未收到完整的核查报告，请重试。");
+  if (!response.body) throw invalid;
+  const reader = response.body
+    .pipeThrough(new TextDecoderStream("utf-8", { fatal: true }), { signal })
+    .getReader();
+  let tail = "";
+  let result: T | undefined;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      // Split each decoded chunk once, even when a large report spans
+      // hundreds of reads. The server terminates every record with LF.
+      const lines = value.split("\n");
+      lines[0] = tail + lines[0];
+      tail = lines.pop()!;
+      for (const line of lines) {
+        signal.throwIfAborted();
+        if (result !== undefined) throw invalid;
+        const record: unknown = JSON.parse(line);
+        if (!record || typeof record !== "object" || Array.isArray(record)) throw invalid;
+        if ("progress" in record) {
+          if (Object.keys(record).length !== 1 ||
+              typeof record.progress !== "string" || !record.progress.trim()) throw invalid;
+          onProgress(record.progress);
+        } else {
+          result = record as T;
+        }
+      }
+    }
+    if (tail || result === undefined) throw invalid;
+    return result;
+  } catch {
+    // Avoid exposing raw data from the JSON parser or decoder in an error.
+    void reader.cancel().catch(() => {});
+    signal.throwIfAborted();
+    throw invalid;
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -384,6 +452,7 @@ function aligned(data: VerifyResponse) {
 export async function verify(
   text: string,
   signal?: AbortSignal,
+  onProgress?: (message: string) => void,
 ): Promise<VerifyResponse> {
   // Python and JS disagree about whether a pasted BOM is whitespace.
   // Use a three-byte space on the wire so old services never create a BOM-only
@@ -391,14 +460,17 @@ export async function verify(
   const wireText = text.replaceAll("\uFEFF", "\u3000");
   const data = await requestJson<VerifyResponse>("/verify", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(onProgress && { Accept: NDJSON }),
+    },
     // One string. No file upload, no CSV, no pasted spreadsheet.
     // A pasted CONCLUSION is a claim to be judged; a pasted STATEMENT OF
     // ACCOUNTS would be the user's own financial data, and accepting it would
     // remove the compliance premise the whole project rests on (`D-010`).
     body: JSON.stringify({ text: wireText }),
     signal,
-  });
+  }, onProgress);
   if (!validReport(data) || !matchesPaste(wireText, data)) {
     throw new AuditApiError(502, "核查报告不完整，请重试。");
   }

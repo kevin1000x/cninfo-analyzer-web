@@ -39,7 +39,9 @@ export function CheckView({ draft }: { draft?: AuditDraft }) {
   const [result, setResult] = useState<VerifyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
+  const statusLine = useRef<HTMLSpanElement>(null);
   const inflight = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -56,6 +58,11 @@ export function CheckView({ draft }: { draft?: AuditDraft }) {
   }, [retry]);
 
   useEffect(() => () => inflight.current?.abort(), []);
+  useEffect(() => {
+    // The button can sit right at the bottom of a phone screen. Reveal the
+    // initial status once, without following later progress or moving focus.
+    if (busy) statusLine.current?.scrollIntoView({ block: "nearest" });
+  }, [busy]);
 
   // A report belongs to one submission, even when two drafts happen to match.
   // An edit, example, coverage click or retry must retire it immediately.
@@ -64,6 +71,7 @@ export function CheckView({ draft }: { draft?: AuditDraft }) {
     inflight.current?.abort();
     inflight.current = null;
     setBusy(false);
+    setProgress("");
     setResult(null);
     setError(null);
   }
@@ -84,7 +92,9 @@ export function CheckView({ draft }: { draft?: AuditDraft }) {
     inflight.current = ctl;
     setBusy(true);
     try {
-      const response = await verify(draft, ctl.signal);
+      const response = await verify(draft, ctl.signal, (message) => {
+        if (!ctl.signal.aborted) setProgress(message);
+      });
       if (!ctl.signal.aborted) setResult(response);
     } catch (err) {
       if (!ctl.signal.aborted) setError(message(err));
@@ -161,8 +171,9 @@ export function CheckView({ draft }: { draft?: AuditDraft }) {
         </div>
       )}
 
-      <span role="status" className="sr-only">
-        {busy ? "正在核查" : result ? "已生成核查报告" : ""}
+      <span ref={statusLine} role="status" aria-atomic="true"
+        className={busy ? "scroll-mb-5 text-sm leading-relaxed text-fg-2 wrap-anywhere" : "sr-only"}>
+        {busy ? progress || "已提交，等待核查服务响应…" : result ? "已生成核查报告" : ""}
       </span>
       {result && <Report result={result} text={text} />}
     </div>

@@ -5,8 +5,8 @@
 //
 //   /api/proxy/*  → cninfo FastAPI. Stateful job runner, one job at a time,
 //                   429 on concurrency, SSE streaming.
-//   /api/audit/*  → finaudit. Stateless request/response. No jobs, no
-//                   streaming, nothing shared between two requests.
+//   /api/audit/*  → finaudit. Stateless request/response with optional
+//                   verification progress. No jobs or cross-request state.
 //
 // As of 2026-09-08 both happen to run in the same container: Hugging Face
 // stopped issuing new Docker Spaces to free accounts, and that Space predates
@@ -53,14 +53,16 @@ const routes = new Map([
   ["verify", { method: "POST", limit: 6 * 8000 + 128 }],
 ]);
 
-function isJson(headers: Headers) {
-  return headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() === "application/json";
+const ndjson = "application/x-ndjson";
+
+function mediaType(headers: Headers) {
+  return headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
 }
 
 // Workers derives Content-Length from fixed-size bytes. Forwarding a stream
 // can send chunked data, which the Python HTTP handler cannot read.
 async function readPost(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer> | Response> {
-  if (!isJson(request.headers)) return json(415, { detail: "只接收 JSON 请求。" });
+  if (mediaType(request.headers) !== "application/json") return json(415, { detail: "只接收 JSON 请求。" });
   const declared = request.headers.get("Content-Length");
   const tooLarge = () => json(413, { detail: `请求体超过 ${limit} 字节。` });
   if (declared !== null) {
@@ -123,9 +125,10 @@ export const onRequest = async (ctx: PagesContext): Promise<Response> => {
 
   const upstreamUrl = `${env.AUDIT_API_BASE.replace(/\/$/, "")}/${segments[0]}${new URL(request.url).search}`;
   try {
+    const progress = segments[0] === "verify" && request.headers.get("Accept")?.toLowerCase() === ndjson;
     // Deliberately omit client credentials, cookies and transport headers.
     const headers = new Headers({
-      "Accept": "application/json",
+      "Accept": progress ? ndjson : "application/json",
       "X-Finaudit-Token": env.AUDIT_API_TOKEN,
       "Authorization": `Bearer ${env.AUDIT_PLATFORM_TOKEN || env.AUDIT_API_TOKEN}`,
     });
@@ -135,11 +138,28 @@ export const onRequest = async (ctx: PagesContext): Promise<Response> => {
       headers,
       body,
       redirect: "manual",
+      signal: request.signal,
     });
-    if (upstream.status >= 500) {
-      return json(upstream.status, { detail: "核查服务暂时不可用。" });
+    // Forward progress as it arrives. Older services can
+    // return JSON to the same request, including ordinary validation errors.
+    const type = mediaType(upstream.headers);
+    if (progress && upstream.status === 200 && type === ndjson && upstream.body) {
+      return new Response(upstream.body, {
+        headers: {
+          "Content-Type": ndjson + "; charset=utf-8",
+          "Cache-Control": "no-store, no-transform",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
     }
-    if ((upstream.status >= 300 && upstream.status < 400) || !isJson(upstream.headers)) {
+    // Only 200 delivers a complete answer. Keep JSON validation errors intact.
+    const clientError = upstream.status >= 400 && upstream.status < 500;
+    if ((upstream.status !== 200 && !clientError) || type !== "application/json") {
+      // A refused stream can still be open. Release it without reading its private body.
+      void upstream.body?.cancel().catch(() => {});
+      if (upstream.status >= 500) {
+        return json(upstream.status, { detail: "核查服务暂时不可用。" });
+      }
       return json(502, { detail: "核查服务未返回有效的 JSON 响应。" });
     }
     const data = await upstream.json();
