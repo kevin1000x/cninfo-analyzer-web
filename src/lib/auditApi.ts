@@ -176,6 +176,7 @@ async function requestJson<T>(
   path: string,
   init: RequestInit,
   onProgress?: (message: string) => void,
+  validate?: (data: T) => Promise<void>,
 ): Promise<T> {
   const { signal } = init;
   signal?.throwIfAborted();
@@ -185,7 +186,18 @@ async function requestJson<T>(
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
     const resp = await fetch(BASE + path, { ...init, signal: controller.signal });
-    return await readResponse<T>(resp, controller.signal, path === "/verify", onProgress);
+    const data = await readResponse<T>(resp, controller.signal, path === "/verify", onProgress);
+    if (validate) {
+      // Web Crypto cannot cancel a digest. Stop waiting for it on edit or
+      // timeout and never publish the result of the abandoned request.
+      controller.signal.throwIfAborted();
+      const interrupted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+      });
+      await Promise.race([validate(data), interrupted]);
+    }
+    controller.signal.throwIfAborted();
+    return data;
   } catch (error) {
     // Editing or leaving the view is a silent cancellation. A timeout keeps
     // the caller's signal live so its retry controls still render.
@@ -330,6 +342,11 @@ export async function getCoverage(signal?: AbortSignal): Promise<Coverage> {
   return data;
 }
 
+async function sha256(bytes: Uint8Array<ArrayBuffer>) {
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** Read a registered definition. This request never includes a draft or company. */
 export async function getMetricExplanation(metric: MetricDefinition, signal?: AbortSignal): Promise<string> {
   const invalid = new AuditApiError(502, "指标口径不完整或版本已更改，请刷新覆盖清单。");
@@ -346,9 +363,8 @@ export async function getMetricExplanation(metric: MetricDefinition, signal?: Ab
       !data.page.split("\n系统实际执行的表达式\n")[1]?.trim() || !globalThis.crypto?.subtle) throw invalid;
   // Compare the received UTF-8 text with the server-rendered page digest.
   // This detects corruption, but cannot authenticate the service itself.
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data.page));
+  const hex = await sha256(new TextEncoder().encode(data.page));
   signal?.throwIfAborted();
-  const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
   if (hex !== data.page_sha256) throw invalid;
   return data.page;
 }
@@ -455,21 +471,50 @@ function hasFingerprint(snippet: string, label: string, digest: unknown) {
     snippet.startsWith(digest + "\n", at + heading.length);
 }
 
+// A claim may include a prefix inherited from a previous line, so it can
+// exceed the 8,000-byte input limit. Bound both allocation and crypto work.
+const MAX_QUESTION_BYTES = 32 * 1024;
+const MAX_CHECKED_CLAIMS = 24;
+
+// The server hashes " ".join(question.split()) even for refusals that
+// retain the original line breaks. Match str.split(), not JS trim().
+function normalizedQuestion(text: string) {
+  // eslint-disable-next-line no-control-regex
+  return text.split(/[\p{White_Space}\u001c-\u001f]+/u).filter(Boolean).join(" ");
+}
+
 function matchesAnswer(asked: string, answer: Answer, page: string) {
+  if (asked.length > MAX_QUESTION_BYTES) return false;
   // Parenthetical wraps may survive in the input, while the question
   // normalized by the backend uses one space.
-  return (answer.question === asked || answer.question === asked.replace(/[ \n]+/g, " ")) &&
+  return (answer.question === asked || answer.question === normalizedQuestion(asked)) &&
     hasFingerprint(page, "这次提问的指纹", answer.question_sha256) &&
     hasFingerprint(page, "这次执行的指纹", answer.evidence.execution_hash);
 }
 
-function aligned(data: VerifyResponse) {
+// Null means this browser could not compute the digest at all.
+async function questionMatchesDigest(answer: Answer): Promise<boolean | null> {
+  const text = answer.question;
+  // TextEncoder would silently replace lone surrogates with U+FFFD.
+  if (text.length > MAX_QUESTION_BYTES || /[\ud800-\udfff]/u.test(text)) return false;
+  const bytes = new TextEncoder().encode(normalizedQuestion(text));
+  if (!bytes.length || bytes.length > MAX_QUESTION_BYTES) return false;
+  try {
+    if (!globalThis.crypto?.subtle) return null;
+    return await sha256(bytes) === answer.question_sha256;
+  } catch {
+    return null;
+  }
+}
+
+async function aligned(data: VerifyResponse) {
   const { evidence, page, report } = data;
   if (!Array.isArray(evidence) || evidence.length !== report.claims.length) return false;
   // Verify the exact numbered suffix emitted by render_report. A substring
   // alone could end after the hashes and omit the final result or PDF digest.
   const rule = "=".repeat(68);
   let end = page.length;
+  const answers: Answer[] = [];
   for (let i = evidence.length - 1; i >= 0; --i) {
     const snippet = evidence[i];
     const { answer, asked, inherited, text } = report.claims[i];
@@ -483,8 +528,10 @@ function aligned(data: VerifyResponse) {
     const section = `\n${rule}\n第 ${i + 1} 条的证据链\n${rule}\n${snippet}\n`;
     if (!page.endsWith(section, end)) return false;
     end -= section.length;
+    if (answers.length >= MAX_CHECKED_CLAIMS) return false;
+    answers.push(answer);
   }
-  return true;
+  return (await Promise.all(answers.map(questionMatchesDigest))).every(Boolean);
 }
 
 /**
@@ -506,7 +553,7 @@ export async function verify(
   // Use a three-byte space on the wire so old services never create a BOM-only
   // claim. This preserves number boundaries, the byte limit, and the local draft.
   const wireText = text.replaceAll("\uFEFF", "\u3000");
-  const data = await requestJson<VerifyResponse>("/verify", {
+  return requestJson<VerifyResponse>("/verify", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -518,12 +565,19 @@ export async function verify(
     // remove the compliance premise the whole project rests on (`D-010`).
     body: JSON.stringify({ text: wireText }),
     signal,
-  }, onProgress);
-  if (!validReport(data) || !matchesPaste(wireText, data)) {
-    throw new AuditApiError(502, "核查报告不完整，请重试。");
-  }
-  if (data.evidence !== undefined && !aligned(data)) delete data.evidence;
-  return data;
+  }, onProgress, async data => {
+    if (!validReport(data) || !matchesPaste(wireText, data)) {
+      throw new AuditApiError(502, "核查报告不完整，请重试。");
+    }
+    if (data.report.answer) {
+      const verified = await questionMatchesDigest(data.report.answer);
+      if (verified === null) {
+        throw new AuditApiError(502, "无法核对提问指纹，请在支持 Web Crypto 的 HTTPS 或本机页面重试。");
+      }
+      if (!verified) throw new AuditApiError(502, "收到的提问指纹与题面不符，请重新核查。");
+    }
+    if (data.evidence !== undefined && !await aligned(data)) delete data.evidence;
+  });
 }
 
 /** Group coverage rows by company so the panel lists companies, not rows. */

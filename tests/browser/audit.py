@@ -210,6 +210,56 @@ def check_metric_details(page, picker, search, metrics, button, capture, request
     metrics.select_option(label="总资产收益率")
 
 
+def check_question_hashes(page, edit, report, button, endpoint, example):
+    """A stale hash can agree everywhere in the response and still not match the question."""
+    def with_old_hash(data, answer):
+        digest = answer["question_sha256"]
+        assert digest in data["page"] and digest != "0" * 64
+        return json.loads(json.dumps(data).replace(digest, "0" * 64))
+
+    # A malformed claim appendix must not make any other isolated appendix look verified.
+    stale = with_old_hash(example, example["report"]["claims"][0]["answer"])
+    page.route(endpoint, lambda route: route.fulfill(json=stale), times=1)
+    button("五态示例").click()
+    button("核一遍").click()
+    report.wait_for()
+    expect(report.locator("li summary")).to_have_count(0)
+    assert report.locator("pre").last.text_content() == stale["page"]
+    expect(report).to_contain_text("无法核对这条声明的证据")
+
+    edit.fill("贵州茅台 2023 年毛利率是多少？")
+    capture_next_response(page, "/api/audit/verify")
+    button("核一遍").click()
+    report.wait_for()
+    question = json.loads(page.evaluate("window.capturedBody").splitlines()[-1])
+    stale = with_old_hash(question, question["report"]["answer"])
+    page.route(endpoint, lambda route: route.fulfill(json=stale), times=1)
+    button("核一遍").click()
+    button("重新核查").wait_for()
+    expect(report).not_to_be_attached()
+
+    # Old digest resolution after editing cannot clear or replace a newer report.
+    page.evaluate("""() => {
+        const original = crypto.subtle.digest.bind(crypto.subtle)
+        crypto.subtle.digest = (...args) => {
+            crypto.subtle.digest = original
+            return new Promise(resolve => {
+                window.finishQuestion = () => resolve(original(...args))
+            })
+        }
+    }""")
+    button("重新核查").click()
+    page.wait_for_function("() => !!window.finishQuestion", timeout=4000)
+    expect(report).not_to_be_attached()
+    edit.fill("600309 2019年（单位：百万元）\n600519 2023年营运资金176475，贵州茅台2023年毛利率91.96%")
+    button("核一遍").click()
+    report.wait_for()
+    expect(report.locator("li summary")).to_have_count(2)
+    page.evaluate("window.finishQuestion()")
+    expect(report.locator("li summary")).to_have_count(2)
+    expect(report).to_contain_text("未沿用")
+
+
 def check(browser, width, theme):
     context = browser.new_context(
         viewport={"width": width, "height": 880}, color_scheme=theme, reduced_motion="reduce",
@@ -508,7 +558,9 @@ def check(browser, width, theme):
 
     # Simulate a server predating indexed evidence, then an invalid response.
     endpoint = "**/api/audit/verify"
-    legacy = {key: value for key, value in result.items() if key != "evidence"}
+    check_question_hashes(page, edit, report, button, endpoint, result)
+    legacy = json.loads(json.dumps(result))
+    del legacy["evidence"]
     page.route(endpoint, lambda route: route.fulfill(json=legacy), times=1)
     button("五态示例").click()
     button("核一遍").click()

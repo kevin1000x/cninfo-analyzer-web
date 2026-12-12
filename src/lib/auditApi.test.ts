@@ -99,7 +99,8 @@ describe("verify", () => {
 
   const hash = "ef".repeat(32);
   const question = "600519 2023 年资产负债率 17.98%";
-  const questionHash = "12".repeat(32);
+  // Calculated independently with Python SHA-256 over " ".join(question.split()).
+  const questionHash = "e0448cd5d6df5faffb248abf1a424c9b0b85867a05abf633e10715dd3b806a95";
   function proof(asked = question, digest = questionHash, execution = hash) {
     return [
       "问的是什么", "    " + asked, "", "  这次执行",
@@ -403,7 +404,7 @@ describe("verify", () => {
 
   it("checks each question independently even when two claims use the same calculation", async () => {
     const other = question.replace("17.98%", "60%");
-    const otherHash = "34".repeat(32);
+    const otherHash = "de1063b1c680e68fe0e37ab68fe0d58b4302036d107c94dc446d2373c43346b8";
     const second = {
       ...report.claims[0], text: other, asked: other, verdict: "INCONSISTENT",
       answer: { ...answer, question: other, question_sha256: otherHash },
@@ -453,9 +454,10 @@ describe("verify", () => {
   it("honours inherited and wrapped text and a refusal's original evidence", async () => {
     const text = "毛利率（\n未限定）12%";
     const asked = "600519 2023年 " + text;
-    const detail = proof(asked.replace("\n", " "));
+    const digest = "d51adb5c180f561b7af6f1de28432a935384fb534e8e88ee4a20215005e23151";
+    const detail = proof(asked.replace("\n", " "), digest);
     const body = single("NOT_COVERED", {
-      ...refused, question: asked.replace("\n", " "), question_sha256: questionHash,
+      ...refused, question: asked.replace("\n", " "), question_sha256: digest,
       evidence: { execution_hash: hash },
     });
     const claim = { ...body.claims[0], asked, inherited: "主体与期间", text };
@@ -590,6 +592,152 @@ describe("verify", () => {
     await expect(verify(report.text)).resolves.toHaveProperty("page", proof());
     stubFetch(200, { report: { ...questionReport, answer: { ...answer, evidence: {} } }, page: "报告" });
     await expect(verify(report.text)).rejects.toMatchObject({ status: 502 });
+  });
+
+  describe("local question digest", () => {
+    const oneQuestion = {
+      ...report, read_as: "QUESTION", answer, claims: [],
+      counts: { ...report.counts, CONSISTENT: 0 },
+    };
+    const withEvidence = { report, page: indexed(proof()), evidence: [proof()] };
+
+    it("rejects a stale hash even when the answer and appendix agree", async () => {
+      const staleHash = "de1063b1c680e68fe0e37ab68fe0d58b4302036d107c94dc446d2373c43346b8";
+      const stale = { ...answer, question_sha256: staleHash };
+      const snippet = proof(question, staleHash);
+      stubFetch(200, { report: { ...oneQuestion, answer: stale }, page: snippet });
+      await expect(verify(question)).rejects.toMatchObject({
+        status: 502, message: expect.stringContaining("指纹与题面不符"),
+      });
+
+      const claims = [{ ...report.claims[0], answer: stale }];
+      const page = indexed(snippet);
+      stubFetch(200, { report: { ...report, claims }, page, evidence: [snippet] });
+      const result = await verify(question);
+      expect(result.evidence).toBeUndefined();
+      expect(result.page).toBe(page);
+      expect(result.report.claims).toEqual(claims);
+    });
+
+    it.each([true, false])("matches Python whitespace in a wrapped question (refused %s)", async denied => {
+      const text = "600519 2023\n年\n毛利率 🧾";
+      const raw = "600519\t\u001f2023\u001c年\u0085毛利率\u3000🧾";
+      const digest = "b6538bc1cb77becee4805bb12f3de6a4db8d91fa4b7db45547fe6bee7aedc612";
+      const asked = denied ? text : text.replaceAll("\n", " ");
+      const response = { ...answer, ...(denied ? refused : {}),
+        evidence: answer.evidence, question: asked, question_sha256: digest };
+      const page = proof(asked, digest);
+      stubFetch(200, { report: { ...oneQuestion, text, answer: response }, page });
+      await expect(verify(raw)).resolves.toHaveProperty("page", page);
+    });
+
+    it("keeps significant zero-width spaces", async () => {
+      const text = "600519 2023年 毛利率\u200b🧾";
+      const digest = "d004819705503d56a00990b33f6265b21c5658e2063530066a09f9696833e2bc";
+      const page = proof(text, digest);
+      const response = { ...answer, question: text, question_sha256: digest };
+      stubFetch(200, { report: { ...oneQuestion, text, answer: response }, page });
+      await expect(verify(text)).resolves.toHaveProperty("page", page);
+    });
+
+    it("does not hash a replacement character for an unpaired surrogate", async () => {
+      const text = "甲\ud800";
+      const digest = "8d618f7b93964f228b425a4856dadd55374513c7b626108e5c68b4aac682cb49";
+      const response = { ...answer, question: text, question_sha256: digest };
+      stubFetch(200, { report: { ...oneQuestion, text, answer: response }, page: proof(text, digest) });
+      await expect(verify(text)).rejects.toMatchObject({ status: 502 });
+    });
+
+    it.each(["missing", "error"])("handles unavailable Web Crypto (%s) without exposing unverified evidence", async kind => {
+      const digest = vi.fn().mockRejectedValue(new Error("internal failure"));
+      vi.stubGlobal("crypto", kind === "missing" ? undefined : { subtle: { digest } });
+      stubFetch(200, { report: oneQuestion, page: proof() });
+      await expect(verify(question)).rejects.toMatchObject({ message: expect.stringContaining("指纹") });
+      stubFetch(200, withEvidence);
+      const result = await verify(question);
+      expect(result.evidence).toBeUndefined();
+      expect(result.page).toBe(withEvidence.page);
+      stubFetch(200, { report, page: "旧版原文" });
+      await expect(verify(question)).resolves.toHaveProperty("page", "旧版原文");
+    });
+
+    it("limits work to the server's 24 answered claims", async () => {
+      const digest = vi.fn(crypto.subtle.digest.bind(crypto.subtle));
+      vi.stubGlobal("crypto", { subtle: { digest } });
+      for (const count of [24, 25]) {
+        const claims = Array.from({ length: count }, () => report.claims[0]);
+        const evidence = claims.map(() => proof());
+        const text = claims.map(c => c.text).join("，");
+        const page = indexed(...evidence);
+        const counts = { ...report.counts, CONSISTENT: count };
+        stubFetch(200, { report: { ...report, claims, text, counts }, page, evidence });
+        digest.mockClear();
+        const result = await verify(text);
+        expect(result.page).toBe(page);
+        expect(result.evidence).toEqual(count === 24 ? evidence : undefined);
+        expect(digest.mock.calls.length).toBeLessThanOrEqual(24);
+      }
+    });
+
+    it("rejects an oversized inherited question before dispatching crypto", async () => {
+      const digest = vi.fn();
+      vi.stubGlobal("crypto", { subtle: { digest } });
+      const asked = "甲".repeat(12000) + question;
+      const claims = [{ ...report.claims[0], asked, inherited: "前文", answer: { ...answer, question: asked } }];
+      const detail = proof(asked);
+      stubFetch(200, { report: { ...report, claims }, page: indexed(detail), evidence: [detail] });
+      expect((await verify(question)).evidence).toBeUndefined();
+      expect(digest).not.toHaveBeenCalled();
+    });
+
+    it("includes digest checks in the existing deadline", async () => {
+      vi.useFakeTimers();
+      try {
+        const digest = vi.fn(() => new Promise(() => {}));
+        vi.stubGlobal("crypto", { subtle: { digest } });
+        const form = new AbortController();
+        stubFetch(200, { report: oneQuestion, page: proof() });
+        const result = expect(verify(question, form.signal)).rejects.toMatchObject({ status: 504 });
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(digest).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        await result;
+        expect(form.signal.aborted).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("never returns a report if its request was cancelled during digest completion", async () => {
+      const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(question));
+      // Sweep the microtasks between digest resolution and the response
+      // being delivered. Once the request has finished its signal detaches.
+      for (let delay = 0; delay <= 12; delay++) {
+        const form = new AbortController();
+        const calls = stubFetch(200, withEvidence);
+        const digest = async () => {
+          let ticks = delay;
+          const cancel = () => ticks-- ? queueMicrotask(cancel) : form.abort();
+          queueMicrotask(cancel);
+          return bytes;
+        };
+        vi.stubGlobal("crypto", { subtle: { digest } });
+        const state = await verify(question, form.signal).then(() => "done", error => error.name);
+        expect(state).toBe(calls[0].init.signal?.aborted ? "AbortError" : "done");
+      }
+    });
+
+    it.each(["QUESTION", "STATEMENT"])("cancels a pending digest on %s", async kind => {
+      const digest = vi.fn(() => new Promise(() => {}));
+      vi.stubGlobal("crypto", { subtle: { digest } });
+      const form = new AbortController();
+      stubFetch(200, kind === "QUESTION" ? { report: oneQuestion, page: proof() } : withEvidence);
+      const pending = verify(question, form.signal);
+      await vi.waitFor(() => expect(digest).toHaveBeenCalled(), { timeout: 400 });
+      form.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    });
   });
 
   const metric = { id: "return_on_total_assets", name: "总资产收益率", version: 2, aliases: ["ROA"] };

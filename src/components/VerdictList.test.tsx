@@ -95,6 +95,8 @@ describe("VerdictList", () => {
       expect(html).not.toContain("<details");
       expect(html).not.toContain("复制");
       expect(html.match(/完整报告/g)).toHaveLength(2);
+      expect(html).not.toContain("证据未返回");
+      expect(html).toContain("无法核对这条声明的证据");
     }
   });
 });

@@ -213,7 +213,7 @@ function ClaimRow({
           </pre>
         </details>
       ) : claim.answer != null ? (
-        <p className="mt-1.5 text-xs text-fg-2">逐条证据未返回，请查看下方完整报告。</p>
+        <p className="mt-1.5 text-xs text-fg-2">无法核对这条声明的证据，请查看下方完整报告。</p>
       ) : null}
     </li>
   );
